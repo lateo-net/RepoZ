@@ -1,0 +1,26 @@
+{{define "repos"}}
+{{template "header" .}}
+<h1>Dépôts</h1>
+<p class="lede">Liste filtrée selon vos droits.</p>
+<div class="card">
+<table>
+  <thead>
+    <tr><th>Nom</th><th>Type</th><th>Rôle</th><th>Visibilité</th><th class="num">Artefacts</th></tr>
+  </thead>
+  <tbody>
+  {{range .Data.Repos}}
+    <tr>
+      <td><a href="/repos/{{.Repo.Name}}">{{.Repo.Name}}</a></td>
+      <td><span class="badge">{{.Repo.Type}}</span></td>
+      <td>{{.Role}}</td>
+      <td>{{if .Repo.IsPublic}}public{{else}}privé{{end}}</td>
+      <td class="num">{{.Count}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="5" class="empty">Aucun dépôt.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{template "footer" .}}
+{{end}}

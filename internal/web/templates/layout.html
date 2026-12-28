@@ -1,0 +1,40 @@
+{{define "header"}}
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · RepoZ</title>
+  <link rel="stylesheet" href="/static/style.css">
+  {{if .Refresh}}<meta http-equiv="refresh" content="2">{{end}}
+</head>
+<body>
+{{if .User}}
+<header class="topbar">
+  <a class="brand" href="/">Repo<span>Z</span></a>
+  <nav class="nav">
+    <a href="/">Tableau de bord</a>
+    <a href="/repos">Dépôts</a>
+    <a href="/catalog">Catalogue</a>
+    <a href="/account">Compte</a>
+    {{if .User.IsAdmin}}<a href="/admin">Administration</a>{{end}}
+  </nav>
+  <div class="who">
+    <span>{{.User.Username}}{{if .User.IsAdmin}} · admin{{end}}</span>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit">Déconnexion</button>
+    </form>
+  </div>
+</header>
+{{end}}
+<main class="wrap">
+  {{if .Message}}<div class="alert ok">{{.Message}}</div>{{end}}
+  {{if .Error}}<div class="alert err">{{.Error}}</div>{{end}}
+{{end}}
+
+{{define "footer"}}
+</main>
+</body>
+</html>
+{{end}}

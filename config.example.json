@@ -1,22 +1,57 @@
 {
+  "name": "repoz-01",
   "listen": ":8080",
   "data_dir": "./data",
+  "log_level": "info",
+  "session_ttl": "12h",
   "db": {
     "driver": "sqlite",
-    "dsn": "file:./data/meta.db?_pragma=foreign_keys(1)"
+    "dsn": "file:./data/meta.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
   },
   "auth": {
-    "trust_headers": true,
+    "trust_headers": false,
     "header_user": "X-Remote-User",
     "header_groups": "X-Remote-Groups",
     "ad_admin_groups": ["repoz-admins"],
     "ad_user_groups": ["repoz-users"],
     "auto_provision": true
   },
+  "bootstrap": {
+    "username": "admin"
+  },
+  "antivirus": {
+    "enabled": true,
+    "clamd_socket": "/run/clamd.scan/clamd.sock",
+    "timeout": "30s",
+    "max_size": 104857600,
+    "required": false,
+    "notify_admin": true
+  },
+  "scan": {
+    "interval": "5m"
+  },
+  "maintenance": {
+    "interval": "off"
+  },
+  "specialization_fallback": "local",
   "specializations": {
     "raw": ["*"]
   },
   "replication": {
-    "enabled": false
+    "enabled": false,
+    "interval": "15m",
+    "repos": []
+  },
+  "internal": {
+    "shared_secret": ""
+  },
+  "trivy": {
+    "binary": ""
+  },
+  "s3": {
+    "access_key": "",
+    "secret_key": "",
+    "region": "us-east-1",
+    "user": "admin"
   }
 }

@@ -1,0 +1,332 @@
+{{define "admin"}}
+{{template "header" .}}
+<h1>Administration</h1>
+<p class="lede">Gestion des dépôts, des comptes locaux et de la maintenance.</p>
+
+<div class="card">
+  <h2>Nouveau dépôt</h2>
+  <form method="post" action="/admin/repos" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Nom
+      <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}">
+    </label>
+    <label>Type
+      <select name="type">
+        {{range .Data.Types}}<option value="{{.}}">{{.}}</option>{{end}}
+      </select>
+    </label>
+    <label>Description
+      <input name="description">
+    </label>
+    <label>Public
+      <select name="public">
+        <option value="0">privé</option>
+        <option value="1">lecture publique</option>
+      </select>
+    </label>
+    <button type="submit">Créer</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Dépôts</h2>
+  <table>
+    <thead><tr><th>Nom</th><th>Type</th><th>Antivirus</th><th>Public</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Repos}}
+      <tr>
+        <td><a href="/repos/{{.Name}}">{{.Name}}</a></td>
+        <td>{{.Type}}</td>
+        <td>{{if .AntivirusEnabled}}oui{{else}}non{{end}}</td>
+        <td>{{if .IsPublic}}oui{{else}}non{{end}}</td>
+        <td>
+          <form class="inline" method="post" action="/admin/repos/update">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="name" value="{{.Name}}">
+            <input type="hidden" name="description" value="{{.Description}}">
+            <input type="hidden" name="type" value="{{.Type}}">
+            <input type="hidden" name="public" value="{{if .IsPublic}}0{{else}}1{{end}}">
+            <input type="hidden" name="antivirus" value="{{if .AntivirusEnabled}}1{{else}}0{{end}}">
+            <button class="secondary" type="submit">{{if .IsPublic}}Rendre privé{{else}}Rendre public{{end}}</button>
+          </form>
+          <form class="inline" method="post" action="/admin/repos/update">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="name" value="{{.Name}}">
+            <input type="hidden" name="description" value="{{.Description}}">
+            <input type="hidden" name="type" value="{{.Type}}">
+            <input type="hidden" name="public" value="{{if .IsPublic}}1{{else}}0{{end}}">
+            <input type="hidden" name="antivirus" value="{{if .AntivirusEnabled}}0{{else}}1{{end}}">
+            <button class="secondary" type="submit">{{if .AntivirusEnabled}}Désactiver l'antivirus{{else}}Activer l'antivirus{{end}}</button>
+          </form>
+          <form class="inline" method="post" action="/admin/repos/delete">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="name" value="{{.Name}}">
+            <button class="danger" type="submit">Supprimer</button>
+          </form>
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="5" class="empty">Aucun dépôt.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Compte local</h2>
+  <form method="post" action="/admin/users" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Nom
+      <input name="username" required>
+    </label>
+    <label>Nom affiché
+      <input name="display_name">
+    </label>
+    <label>Mot de passe
+      <input name="password" type="password" required>
+    </label>
+    <label>Administrateur
+      <select name="is_admin">
+        <option value="0">non</option>
+        <option value="1">oui</option>
+      </select>
+    </label>
+    <button type="submit">Créer</button>
+  </form>
+  <table>
+    <thead><tr><th>Utilisateur</th><th>Source</th><th>Admin</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Users}}
+      <tr>
+        <td>{{.Username}} <span class="meta">{{.DisplayName}}</span></td>
+        <td>{{.Source}}</td>
+        <td>{{if .IsAdmin}}oui{{else}}non{{end}}</td>
+        <td>
+          {{if ne .Username $.User.Username}}
+          <form class="inline" method="post" action="/admin/users/delete">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button class="danger" type="submit">Supprimer</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Groupes</h2>
+  <table>
+    <thead><tr><th>Nom</th><th>Source</th></tr></thead>
+    <tbody>
+    {{range .Data.Groups}}
+      <tr><td>{{.Name}}</td><td>{{.Source}}</td></tr>
+    {{else}}
+      <tr><td colspan="2" class="empty">Aucun groupe.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="meta">Les groupes locaux naissent avec les ACL. Les groupes Active Directory sont enregistrés à la connexion SSO.</p>
+</div>
+
+<div class="card">
+  <h2>Pairs et configuration</h2>
+  <p class="meta">Instance {{.Data.Config.Name}}, écoute {{.Data.Config.Listen}}, données {{.Data.Config.DataDir}}, base {{.Data.Config.DB.Driver}}. Les secrets ne sont pas affichés. La configuration se modifie dans le fichier, puis au redémarrage.</p>
+  <table>
+    <thead><tr><th>Pair</th><th>URL</th></tr></thead>
+    <tbody>
+    {{range .Data.Peers}}
+      <tr><td>{{.Name}}</td><td>{{.URL}}</td></tr>
+    {{else}}
+      <tr><td colspan="2" class="empty">Aucun pair déclaré.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="meta">Réplication {{if .Data.Config.Replication.Enabled}}activée{{else}}coupée{{end}}. Maintenance planifiée : {{if .Data.Config.Maintenance.Interval}}{{.Data.Config.Maintenance.Interval}}{{else}}coupée{{end}}. Les URL des pairs doivent être en HTTPS. <code>internal.ca_file</code> ajoute la CA du réseau si elle n'est pas déjà dans le magasin du système.</p>
+</div>
+
+{{if .Data.NotifyAdmin}}
+<div class="card">
+  <h2>Détections antivirus</h2>
+  <table>
+    <thead><tr><th>Date</th><th>Acteur</th><th>Détail</th></tr></thead>
+    <tbody>
+    {{range .Data.Detections}}
+      <tr>
+        <td>{{fmtTime .At}}</td>
+        <td>{{.Actor}}</td>
+        <td>{{.Detail}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="3" class="empty">Aucune détection récente.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
+
+<div class="card">
+  <h2>Vulnérabilités</h2>
+  <p class="meta">Import local uniquement : OSV (JSON, NDJSON, gzip ou zip), NVD 2.0 ou 1.1, ou lignes <code>écosystème paquet version identifiant [sévérité]</code>. Aucune requête sortante. Le rapprochement de versions est une heuristique, pas un solveur PEP 440 ou Debian.</p>
+  <form method="post" action="/admin/vulns/import" enctype="multipart/form-data" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Nom de la liste
+      <input name="name" placeholder="osv-pypi">
+    </label>
+    <label>Fichier
+      <input type="file" name="file" required>
+    </label>
+    <button type="submit">Importer une liste</button>
+  </form>
+  <table>
+    <thead><tr><th>Nom</th><th>Format</th><th class="num">Entrées</th><th>Import</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.VulnLists}}
+      <tr>
+        <td>{{.Name}}</td>
+        <td>{{.Format}}</td>
+        <td class="num">{{.Records}}</td>
+        <td>{{fmtTime .ImportedAt}}</td>
+        <td>
+          <form class="inline" method="post" action="/admin/vulns/delete">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="name" value="{{.Name}}">
+            <button class="danger" type="submit">Supprimer</button>
+          </form>
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="5" class="empty">Aucune liste importée.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <h3>Définitions Trivy</h3>
+  <p class="meta">Archive tar, tar.gz ou zip extraite dans le cache local. Trivy est lancé avec <code>--skip-db-update</code> si le binaire est installé (<code>trivy.binary</code> ou <code>REPOZ_TRIVY_BIN</code>).</p>
+  <form method="post" action="/admin/trivy/cache" enctype="multipart/form-data" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Bundle
+      <input type="file" name="file" required>
+    </label>
+    <button class="secondary" type="submit">Mettre à jour les définitions Trivy</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Maintenance</h2>
+  <form method="post" action="/admin/scan" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">Rescanner le filesystem</button>
+  </form>
+  <form method="post" action="/admin/maintenance" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="checksums">
+    <button class="secondary" type="submit">Recalculer les empreintes</button>
+  </form>
+  <form method="post" action="/admin/maintenance" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="integrity">
+    <button class="secondary" type="submit">Vérifier l'intégrité</button>
+  </form>
+  <form method="post" action="/admin/maintenance" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="indexes">
+    <button class="secondary" type="submit">Régénérer les index</button>
+  </form>
+  <form method="post" action="/admin/maintenance" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="purge">
+    <button class="secondary" type="submit">Purger la corbeille</button>
+  </form>
+  <form method="post" action="/admin/maintenance" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="antivirus">
+    <label>Dépôt
+      <select name="repo">
+        <option value="">Tous les dépôts</option>
+        {{range .Data.Repos}}<option value="{{.Name}}">{{.Name}}</option>{{end}}
+      </select>
+    </label>
+    <button class="secondary" type="submit">Relancer l'antivirus</button>
+  </form>
+  <form method="post" action="/admin/maintenance" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="action" value="trivy">
+    <label>Dépôt
+      <select name="repo">
+        <option value="">Tous les dépôts</option>
+        {{range .Data.Repos}}<option value="{{.Name}}">{{.Name}}</option>{{end}}
+      </select>
+    </label>
+    <button class="secondary" type="submit">Relancer les analyses</button>
+  </form>
+  <p class="meta">Ces actions partent en arrière-plan. Une seule tâche s'exécute à la fois ; la page se rafraîchit tant qu'elle est en cours. Le rescan intègre les fichiers déposés à la main et retire les métadonnées orphelines. Les chemins contenant <code>.repoz-ignore</code> sont ignorés. Les index pip et Debian sont aussi recalculés à chaque dépôt. RPM utilise <code>createrepo_c</code> s'il est installé. L'antivirus ne supprime pas un fichier déjà stocké : une détection est seulement journalisée.</p>
+</div>
+
+<div class="card">
+  <h2>Tâches</h2>
+  {{if .Data.JobRunning}}<p class="meta">Une tâche est en cours. Cette page se met à jour automatiquement.</p>{{end}}
+  <table>
+    <thead><tr><th>Début</th><th>Tâche</th><th>État</th><th>Avancement</th><th>Message</th></tr></thead>
+    <tbody>
+    {{range .Data.Jobs}}
+      <tr>
+        <td>{{fmtTime .CreatedAt}}</td>
+        <td>{{jobLabel .Kind}}{{if .Detail}}<div class="meta">{{.Detail}}</div>{{end}}</td>
+        <td>{{jobStatus .Status}}</td>
+        <td>
+          {{if gt .Total 0}}{{.Done}} / {{.Total}}
+          <div class="progress"><span style="width: {{pct .Done .Total}}%"></span></div>
+          {{else}}{{.Done}}{{end}}
+        </td>
+        <td>
+          {{.Message}}
+          {{if and (eq .Kind "backup.export") (eq .Status "done")}}
+            <div><a href="/admin/exports/{{.ID}}">Télécharger l'export</a></div>
+          {{end}}
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="5" class="empty">Aucune tâche.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Export et import</h2>
+  <form method="post" action="/admin/export" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">Exporter la configuration et les métadonnées</button>
+  </form>
+  <form method="post" action="/admin/import" enctype="multipart/form-data" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Fichier d'export
+      <input type="file" name="file" accept="application/json,.json" required>
+    </label>
+    <button class="secondary" type="submit">Importer</button>
+  </form>
+  <p class="meta">L'export contient les empreintes de mots de passe et de jetons : conservez-le comme un secret. Les secrets de configuration y sont masqués. L'import restaure les métadonnées ; les fichiers restent ceux déjà présents dans <code>data_dir/data</code>. Une configuration importée est écrite sur disque et s'applique au prochain démarrage.</p>
+</div>
+
+<div class="card">
+  <h2>Journal d'audit</h2>
+  <table>
+    <thead><tr><th>Date</th><th>Acteur</th><th>Action</th><th>Détail</th></tr></thead>
+    <tbody>
+    {{range .Data.Audit}}
+      <tr>
+        <td>{{fmtTime .At}}</td>
+        <td>{{.Actor}}</td>
+        <td>{{.Action}}</td>
+        <td>{{.Detail}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="4" class="empty">Aucune entrée.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+{{template "footer" .}}
+{{end}}

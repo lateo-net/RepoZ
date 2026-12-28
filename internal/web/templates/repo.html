@@ -1,0 +1,185 @@
+{{define "repo"}}
+{{template "header" .}}
+<h1>{{.Data.Repo.Name}} <span class="badge">{{.Data.Repo.Type}}</span></h1>
+<p class="lede">{{if .Data.Repo.Description}}{{.Data.Repo.Description}}{{else}}Dépôt sans description.{{end}}
+  Votre rôle : <strong>{{.Data.Role}}</strong>.
+  Antivirus : {{if .Data.Repo.AntivirusEnabled}}activé{{else}}désactivé{{end}}.
+</p>
+{{if eq .Data.Repo.Type "pip"}}
+<p class="meta">Index pip : <code>/r/{{.Data.Repo.Name}}/simple/</code></p>
+{{end}}
+{{if eq .Data.Repo.Type "deb"}}
+<p class="meta">Ligne apt : <code>deb [trusted=yes] http://hôte/r/{{.Data.Repo.Name}}/ ./</code></p>
+{{end}}
+{{if eq .Data.Repo.Type "conda"}}
+<p class="meta">Canal conda : <code>http://hôte/r/{{.Data.Repo.Name}}</code> — déposez les paquets dans <code>noarch/</code> ou <code>linux-64/</code>.</p>
+{{end}}
+{{if eq .Data.Repo.Type "npm"}}
+<p class="meta">Registre npm : <code>http://hôte/r/{{.Data.Repo.Name}}</code>. Archive <code>nom-version.tgz</code>, ou <code>@scope/nom/-/nom-version.tgz</code>.</p>
+{{end}}
+{{if eq .Data.Repo.Type "cargo"}}
+<p class="meta">Index sparse : <code>sparse+http://hôte/r/{{.Data.Repo.Name}}/</code>. Fichier <code>nom-version.crate</code>.</p>
+{{end}}
+{{if eq .Data.Repo.Type "nuget"}}
+<p class="meta">Source NuGet : <code>http://hôte/r/{{.Data.Repo.Name}}/index.json</code>.</p>
+{{end}}
+{{if eq .Data.Repo.Type "s3"}}
+<p class="meta">API S3 (chemin) : <code>http://hôte/s3</code>, compartiment <code>{{.Data.Repo.Name}}</code>. Signature AWS v4 avec la clé configurée.</p>
+{{end}}
+{{if and .Data.Indexable .Data.CanWrite}}
+<form method="post" action="/repos/{{.Data.Repo.Name}}/index">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button class="secondary" type="submit">Régénérer l'index</button>
+</form>
+{{end}}
+
+<div class="card">
+  <h2>Vulnérabilités</h2>
+  {{if .Data.CanWrite}}
+  <form method="post" action="/repos/{{.Data.Repo.Name}}/scan">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit">Analyser</button>
+  </form>
+  {{end}}
+  {{range .Data.Scans}}
+    <p><strong>{{.Scanner}}</strong> — {{.Status}} — {{.Summary}} <span class="meta">{{fmtTime .ScannedAt}}</span></p>
+    {{if .Detail}}<pre class="scan">{{.Detail}}</pre>{{end}}
+  {{else}}
+    <p class="meta">Aucune analyse. Les fichiers pip, Debian, RPM et npm sont comparés aux listes importées. Trivy s'ajoute si un cache a été déposé.</p>
+  {{end}}
+</div>
+
+{{if .Data.CanWrite}}
+<div class="card">
+  <h2>Déposer un fichier</h2>
+  <form method="post" action="/repos/{{.Data.Repo.Name}}/upload" enctype="multipart/form-data" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Chemin dans le dépôt
+      <input name="path" placeholder="libs/exemple.bin" required>
+    </label>
+    <label>Fichier
+      <input type="file" name="file" required>
+    </label>
+    <button type="submit">Envoyer</button>
+  </form>
+</div>
+{{end}}
+
+<div class="card">
+  <h2>Artefacts <span class="meta">({{.Data.Total}})</span></h2>
+  <table>
+    <thead>
+      <tr><th>Chemin</th><th class="num">Taille</th><th>SHA-256</th><th>Déposé par</th><th>Date</th><th>Analyse</th><th></th></tr>
+    </thead>
+    <tbody>
+    {{range .Data.Artifacts}}
+      <tr>
+        <td><a href="/r/{{$.Data.Repo.Name}}/{{.RelPath}}">{{.RelPath}}</a></td>
+        <td class="num">{{fmtSize .Size}}</td>
+        <td class="mono">{{printf "%.12s" .SHA256}}…</td>
+        <td>{{.Uploader}}</td>
+        <td>{{fmtTime .UploadedAt}}</td>
+        <td>
+          {{$scan := index $.Data.ArtifactScans .ID}}
+          {{if $scan.Status}}{{$scan.Status}} — {{$scan.Summary}}{{else}}<span class="meta">—</span>{{end}}
+        </td>
+        <td>
+          {{if $.Data.CanWrite}}
+          <form class="inline" method="post" action="/repos/{{$.Data.Repo.Name}}/delete">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="path" value="{{.RelPath}}">
+            <button class="danger" type="submit">Supprimer</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="7" class="empty">Aucun artefact.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <div class="pager">
+    {{if gt .Data.Offset 0}}
+      <a href="/repos/{{.Data.Repo.Name}}?offset={{sub .Data.Offset .Data.Limit}}">← Précédent</a>
+    {{end}}
+    {{if lt (add .Data.Offset .Data.Limit) .Data.Total}}
+      <a href="/repos/{{.Data.Repo.Name}}?offset={{add .Data.Offset .Data.Limit}}">Suivant →</a>
+    {{end}}
+  </div>
+</div>
+
+{{if .Data.CanWrite}}
+<div class="card">
+  <h2>Corbeille</h2>
+  <table>
+    <thead><tr><th>Chemin</th><th>Supprimé le</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Trash}}
+      <tr>
+        <td>{{.RelPath}}</td>
+        <td>{{fmtTime .DeletedAt}}</td>
+        <td>
+          <form class="inline" method="post" action="/repos/{{$.Data.Repo.Name}}/restore">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="path" value="{{.RelPath}}">
+            <button class="secondary" type="submit">Restaurer</button>
+          </form>
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="3" class="empty">Corbeille vide.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="meta">Un fichier supprimé n'est plus téléchargeable. La purge définitive se lance depuis l'administration.</p>
+</div>
+{{end}}
+
+{{if .Data.CanAdmin}}
+<div class="card">
+  <h2>Droits d'accès</h2>
+  <table>
+    <thead><tr><th>Type</th><th>Nom</th><th>Rôle</th><th></th></tr></thead>
+    <tbody>
+    {{range .Data.Perms}}
+      <tr>
+        <td>{{.PrincipalType}}</td>
+        <td>{{.PrincipalName}}</td>
+        <td>{{.Role}}</td>
+        <td>
+          <form class="inline" method="post" action="/repos/{{$.Data.Repo.Name}}/acl/delete">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button class="secondary" type="submit">Retirer</button>
+          </form>
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="4" class="empty">Aucune ACL spécifique. Seuls les administrateurs globaux ont accès{{if $.Data.Repo.IsPublic}}, plus la lecture publique{{end}}.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <form method="post" action="/repos/{{.Data.Repo.Name}}/acl" class="row">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Principal
+      <select name="principal_type">
+        <option value="user">utilisateur</option>
+        <option value="group">groupe</option>
+      </select>
+    </label>
+    <label>Nom
+      <input name="principal_name" required>
+    </label>
+    <label>Rôle
+      <select name="role">
+        <option value="read">lecture</option>
+        <option value="write">écriture</option>
+        <option value="admin">administration</option>
+      </select>
+    </label>
+    <button type="submit">Ajouter</button>
+  </form>
+</div>
+{{end}}
+{{template "footer" .}}
+{{end}}

@@ -1,0 +1,20 @@
+{{define "dashboard"}}
+{{template "header" .}}
+<h1>Tableau de bord</h1>
+<p class="lede">Dépôts auxquels vous avez accès.</p>
+{{if not .Data.Repos}}
+<p class="empty">Aucun dépôt visible.</p>
+{{else}}
+<div class="grid">
+  {{range .Data.Repos}}
+  <a class="card repo-card" href="/repos/{{.Repo.Name}}">
+    <h3>{{.Repo.Name}}</h3>
+    <p><span class="badge">{{.Repo.Type}}</span> <span class="badge">{{.Role}}</span></p>
+    <p class="meta">{{if .Repo.Description}}{{.Repo.Description}}{{else}}Sans description{{end}}</p>
+    <p class="meta">{{.Count}} artefact{{if ne .Count 1}}s{{end}}</p>
+  </a>
+  {{end}}
+</div>
+{{end}}
+{{template "footer" .}}
+{{end}}

@@ -1,0 +1,22 @@
+# Binaires
+/repoz
+/bin/
+*.exe
+
+# Données locales de développement
+/data/
+*.db
+*.db-wal
+*.db-shm
+session.key
+
+# Go
+/vendor/
+*.test
+coverage.out
+
+# Éditeurs
+.idea/
+.vscode/
+*.swp
+*~

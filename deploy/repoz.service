@@ -1,0 +1,21 @@
+[Unit]
+Description=RepoZ binary repository
+Documentation=https://github.com/repoz/repoz
+After=network.target
+
+[Service]
+Type=simple
+User=repoz
+Group=repoz
+Environment=REPOZ_CONFIG=/etc/repoz/config.json
+ExecStart=/usr/local/bin/repoz
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/repoz /var/log/repoz
+
+[Install]
+WantedBy=multi-user.target

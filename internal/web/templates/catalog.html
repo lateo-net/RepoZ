@@ -1,0 +1,26 @@
+{{define "catalog"}}
+{{template "header" .}}
+<h1>Catalogue</h1>
+<p class="lede">Artefacts de cette instance et, quand un secret interne est configuré, ceux annoncés par les pairs. Le téléchargement distant est soumis aux droits de l'instance qui stocke le fichier.</p>
+<div class="card">
+<table>
+  <thead>
+    <tr><th>Instance</th><th>Dépôt</th><th>Chemin</th><th class="num">Taille</th><th>SHA-256</th></tr>
+  </thead>
+  <tbody>
+  {{range .Data.Rows}}
+    <tr>
+      <td>{{.Instance}}{{if .Remote}} <span class="badge">distant</span>{{end}}</td>
+      <td>{{.Repo}}</td>
+      <td><a href="{{.Href}}">{{.Path}}</a></td>
+      <td class="num">{{fmtSize .Size}}</td>
+      <td class="mono">{{printf "%.12s" .SHA256}}…</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="5" class="empty">Aucun artefact.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{template "footer" .}}
+{{end}}

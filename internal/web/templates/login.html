@@ -1,0 +1,19 @@
+{{define "login"}}
+{{template "header" .}}
+<div class="login-box">
+  <h1>Repo<span style="color:#c46b16">Z</span></h1>
+  <p class="lede">Magasin de binaires pour réseaux isolés.</p>
+  <form method="post" action="/login">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Nom d'utilisateur
+      <input name="username" autocomplete="username" required autofocus>
+    </label>
+    <label>Mot de passe
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit">Se connecter</button>
+  </form>
+  <p class="meta">L'authentification Kerberos passe par le reverse proxy (en-têtes <code>X-Remote-User</code>).</p>
+</div>
+{{template "footer" .}}
+{{end}}
