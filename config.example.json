@@ -1,0 +1,22 @@
+{
+  "listen": ":8080",
+  "data_dir": "./data",
+  "db": {
+    "driver": "sqlite",
+    "dsn": "file:./data/meta.db?_pragma=foreign_keys(1)"
+  },
+  "auth": {
+    "trust_headers": true,
+    "header_user": "X-Remote-User",
+    "header_groups": "X-Remote-Groups",
+    "ad_admin_groups": ["repoz-admins"],
+    "ad_user_groups": ["repoz-users"],
+    "auto_provision": true
+  },
+  "specializations": {
+    "raw": ["*"]
+  },
+  "replication": {
+    "enabled": false
+  }
+}
