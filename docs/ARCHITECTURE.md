@@ -1,1 +1,1 @@
-See local file - full content will be pushed in next step if needed
+PLACEHOLDER - please replace with full file from local artifacts/repoz/docs/ARCHITECTURE.md
