@@ -481,7 +481,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "erreur interne", http.StatusInternalServerError)
 		return
 	}
-	audit, err := s.store.ListAudit(r.Context(), 50)
+	audit, auditErrors, err := s.federatedAudit(r.Context(), 50)
 	if err != nil {
 		http.Error(w, "erreur interne", http.StatusInternalServerError)
 		return
@@ -535,6 +535,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"Repos":       repos,
 		"Users":       users,
 		"Audit":       audit,
+		"AuditErrors": auditErrors,
 		"Types":       repo.KnownTypes,
 		"VulnLists":   lists,
 		"Jobs":        jobs,

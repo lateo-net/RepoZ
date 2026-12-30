@@ -109,6 +109,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /internal/repos/{name}/artifacts/{path...}", s.handleInternalPut)
 	s.mux.HandleFunc("DELETE /internal/repos/{name}/artifacts/{path...}", s.handleInternalDelete)
 	s.mux.HandleFunc("POST /internal/notify", s.handleInternalNotify)
+	s.mux.HandleFunc("GET /internal/vulns", s.handleInternalVulnCatalog)
+	s.mux.HandleFunc("GET /internal/vulns/{name}", s.handleInternalVulnList)
+	s.mux.HandleFunc("GET /internal/audit", s.handleInternalAudit)
 
 	s.mux.HandleFunc("GET /login", s.handleLoginGet)
 	s.mux.HandleFunc("POST /login", s.handleLoginPost)
@@ -245,6 +248,9 @@ func (s *Server) Start(ctx context.Context) error {
 		go s.maintainLoop(ctx, every)
 	}
 	go s.pendingLoop(ctx)
+	if len(s.cfg.Peers) > 0 {
+		go s.vulnSyncLoop(ctx)
+	}
 
 	srv := &http.Server{
 		Addr:              s.cfg.Listen,

@@ -97,6 +97,12 @@ type VulnList struct {
 	Records    int
 }
 
+// VulnListDeletion mémorise la suppression d'une liste, pour qu'un pair ne la réinjecte pas.
+type VulnListDeletion struct {
+	Name      string
+	DeletedAt time.Time
+}
+
 // Vuln est une vulnérabilité affectant un paquet, soit par version exacte, soit par intervalle.
 type Vuln struct {
 	ID           int64

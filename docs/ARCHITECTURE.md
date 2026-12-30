@@ -233,8 +233,10 @@ Quand elle est activée (`replication.enabled: true`) :
 ### Autres fonctionnalités inter-serveurs
 1. **Health / statut** : `/internal/health` et `/internal/status`.
 2. **Échange de métadonnées** : base du catalogue global et de la réplication.
-3. **Notification légère** : un pair peut signaler qu’un nouvel artefact est disponible.
-4. **Pas de consensus distribué fort** : chaque instance reste autonome. La fédération est best-effort.
+3. **Notification légère** : un pair peut signaler qu’un nouvel artefact est disponible, ou qu’une liste de vulnérabilités a été importée ou supprimée.
+4. **Listes de vulnérabilités** : chaque instance reprend les listes plus récentes des pairs, avec la date d’import d’origine. Une suppression est mémorisée pour ne pas être annulée par un pair en retard. Ce suivi ne dépend pas de `replication.enabled`.
+5. **Journal d’audit** : chaque instance conserve son journal. L’administration lit à la demande les entrées récentes des pairs (`GET /internal/audit`) et affiche le nom de l’instance. Ces entrées ne sont pas recopiées dans la base locale. Un pair injoignable est signalé.
+6. **Pas de consensus distribué fort** : chaque instance reste autonome. La fédération est best-effort.
 
 Ces mécanismes permettent :
 - une vue unique pour les utilisateurs,
@@ -253,7 +255,7 @@ Ces mécanismes permettent :
 - Timeout et taille maximale d’analyse configurables.
 
 ### Gestion des vulnérabilités (CVE + Trivy)
-- **Injection de listes de CVE** : l’administrateur peut importer des listes de vulnérabilités (formats CVE JSON, OSV, ou simples listes) directement depuis l’interface web. Ces listes sont stockées localement.
+- **Injection de listes de CVE** : l’administrateur peut importer des listes de vulnérabilités (formats CVE JSON, OSV, ou simples listes) directement depuis l’interface web. Ces listes sont stockées localement, puis reprises par les pairs déclarés.
 - **Intégration Trivy** :
   - Possibilité d’exécuter Trivy (binaire présent sur le serveur ou embarqué) sur les artefacts ou les dépôts.
   - L’administrateur peut mettre à jour les définitions/bases de vulnérabilités de Trivy depuis l’interface (upload d’un bundle de définitions, puisque air-gap).
@@ -378,4 +380,4 @@ Les tâches restantes et les améliorations sont listées dans `docs/TODO.md`. L
 
 ---
 
-*Document d’architecture v0.7 — à faire évoluer avec le projet.*
+*Document d’architecture — à faire évoluer avec le projet.*

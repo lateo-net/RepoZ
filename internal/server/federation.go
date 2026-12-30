@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +66,99 @@ func (s *Server) handleInternalStatus(w http.ResponseWriter, r *http.Request) {
 		"repos":     len(repos),
 		"artifacts": n,
 	})
+}
+
+// handleInternalAudit rend les dernières entrées du journal local à un pair authentifié.
+func (s *Server) handleInternalAudit(w http.ResponseWriter, r *http.Request) {
+	if !s.internalOK(w, r) {
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			writeErr(w, http.StatusBadRequest, "limite invalide")
+			return
+		}
+		limit = n
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	entries, err := s.store.ListAudit(r.Context(), limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "erreur interne")
+		return
+	}
+	out := peer.AuditLog{Instance: s.cfg.Name, Entries: make([]peer.AuditEntry, 0, len(entries))}
+	for _, e := range entries {
+		out.Entries = append(out.Entries, peer.AuditEntry{
+			ID: e.ID, At: e.At, Actor: e.Actor, Action: e.Action, Detail: e.Detail,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// auditView est une entrée du journal fédéré, identifiée par l'instance qui l'a écrite.
+type auditView struct {
+	Instance string
+	At       time.Time
+	Actor    string
+	Action   string
+	Detail   string
+}
+
+// federatedAudit lit le journal local et, à la demande, les journaux des pairs.
+// Les entrées distantes ne sont pas recopiées en base. Un pair injoignable est signalé
+// sans faire échouer la page : ses entrées récentes manquent alors.
+func (s *Server) federatedAudit(ctx context.Context, limit int) ([]auditView, []string, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	local, err := s.store.ListAudit(ctx, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]auditView, 0, len(local))
+	for _, e := range local {
+		out = append(out, auditView{
+			Instance: s.cfg.Name, At: e.At, Actor: e.Actor, Action: e.Action, Detail: e.Detail,
+		})
+	}
+	var problems []string
+	for _, p := range s.cfg.Peers {
+		peerCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		log, err := s.peers.FetchAudit(peerCtx, p.URL, limit)
+		cancel()
+		if err != nil {
+			s.logger.Warn("journal pair", "peer", p.Name, "error", err)
+			problems = append(problems, "Journal de "+p.Name+" indisponible.")
+			continue
+		}
+		instance := p.Name
+		if log.Instance != "" {
+			instance = log.Instance
+		}
+		n := len(log.Entries)
+		if n > limit {
+			n = limit
+		}
+		for _, e := range log.Entries[:n] {
+			out = append(out, auditView{
+				Instance: instance, At: e.At, Actor: e.Actor, Action: e.Action, Detail: e.Detail,
+			})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].At.Equal(out[j].At) {
+			if out[i].Instance == out[j].Instance {
+				return out[i].Action < out[j].Action
+			}
+			return out[i].Instance < out[j].Instance
+		}
+		return out[i].At.After(out[j].At)
+	})
+	return out, problems, nil
 }
 
 func (s *Server) handleInternalCatalog(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +266,20 @@ func (s *Server) handleInternalNotify(w http.ResponseWriter, r *http.Request) {
 	}
 	notice.Repo = strings.TrimSpace(notice.Repo)
 	notice.Path = strings.TrimSpace(notice.Path)
+	notice.Name = strings.TrimSpace(notice.Name)
 	notice.Instance = strings.TrimSpace(notice.Instance)
+	notice.Action = strings.TrimSpace(notice.Action)
+	if notice.Action == "vuln.import" || notice.Action == "vuln.delete" {
+		if cleanListName(notice.Name, "") == "" {
+			writeErr(w, http.StatusBadRequest, "notification invalide")
+			return
+		}
+		if base := s.peerURL(notice.Instance); base != "" {
+			go s.pullVulnNotice(notice.Instance, base)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if notice.Repo == "" || notice.Path == "" {
 		writeErr(w, http.StatusBadRequest, "notification invalide")
 		return

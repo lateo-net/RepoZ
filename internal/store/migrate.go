@@ -164,6 +164,7 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 		{3, sqliteJobMigrations},
 		{4, sqliteTrashMigrations},
 		{5, sqlitePeerMigrations},
+		{6, sqliteVulnDeletionMigrations},
 	}
 	if s.dialect == dialectPostgres {
 		boot = postgresMigrations[0]
@@ -176,6 +177,7 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 			{3, postgresJobMigrations},
 			{4, postgresTrashMigrations},
 			{5, postgresPeerMigrations},
+			{6, postgresVulnDeletionMigrations},
 		}
 	}
 
@@ -346,6 +348,20 @@ var sqlitePeerMigrations = []string{
 		detail TEXT NOT NULL DEFAULT '',
 		updated_at TEXT NOT NULL,
 		PRIMARY KEY (peer_name, repo, path)
+	)`,
+}
+
+var sqliteVulnDeletionMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS vuln_list_deletions (
+		name TEXT PRIMARY KEY,
+		deleted_at TEXT NOT NULL
+	)`,
+}
+
+var postgresVulnDeletionMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS vuln_list_deletions (
+		name TEXT PRIMARY KEY,
+		deleted_at TIMESTAMPTZ NOT NULL
 	)`,
 }
 

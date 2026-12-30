@@ -72,6 +72,8 @@ RepoZ tourne sur un réseau isolé. Toute modification doit conserver ces règle
 ### Fédération et données
 
 - Le catalogue distant, la spécialisation et la réplication ne contournent pas les ACL ni le contrôle HTTPS.
+- Une liste de vulnérabilités importée ou supprimée est reprise par les pairs. La date d’import d’origine est conservée, et une suppression reste mémorisée. Ce suivi ne dépend pas de `replication.enabled`.
+- Le journal d’audit d’un pair se lit à la demande pour l’administration. Chaque ligne indique l’instance. Les entrées distantes ne sont pas recopiées dans la base locale.
 - Une réplication ne remplace pas un fichier local par un contenu dont l’empreinte diverge sans laisser de trace : le conflit est audité.
 - Les migrations de schéma restent versionnées et s’appliquent à SQLite comme à PostgreSQL. Ne pas modifier une migration déjà publiée : en ajouter une nouvelle.
 - SQLite active les clés étrangères. Une requête reste paramétrée : ne pas concaténer une entrée utilisateur dans le SQL.

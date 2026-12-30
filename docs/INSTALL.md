@@ -87,7 +87,7 @@ Donnez à chaque serveur la liste des autres dans `peers`. Chaque URL de pair do
 
 Pour signer les index Debian, renseignez `signing.gpg_home` et `signing.gpg_key`. Le trousseau doit déjà contenir la clé privée, sans phrase secrète, et `gpg` doit être installé.
 
-`replication.enabled` autorise la copie périodique et le tirage d'un fichier absent au moment du téléchargement. `maintenance.interval` planifie une vérification d'intégrité ; `off` la laisse manuelle. `antivirus.notify_admin` affiche les détections récentes dans l'administration.
+`replication.enabled` autorise la copie périodique et le tirage d'un fichier absent au moment du téléchargement. Les listes de vulnérabilités sont reprises entre pairs dès que `peers` est renseigné, même si la réplication d'artefacts est coupée. Le journal d'audit de chaque pair est lu à l'ouverture de l'administration, sans copie locale. `maintenance.interval` planifie une vérification d'intégrité ; `off` la laisse manuelle. `antivirus.notify_admin` affiche les détections récentes dans l'administration.
 
 ## PostgreSQL
 

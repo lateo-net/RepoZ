@@ -14,6 +14,10 @@ Les pairs sont listés dans `peers`, avec une URL HTTPS. Un certificat doit êtr
 
 Après un dépôt, une restauration ou une suppression, l'instance prévient les pairs par `POST /internal/notify`. Le pair oublie son cache de catalogue. Si sa réplication est active, il tire le fichier annoncé. Une suppression distante ne retire pas la copie locale : elle cesse seulement d'être annoncée. Si deux copies du même chemin ont des empreintes différentes, la plus récente l'emporte et le conflit apparaît dans **Administration**.
 
+Les listes de vulnérabilités suivent un autre chemin, indépendant de `replication.enabled`. Après un import ou une suppression, l'instance prévient les pairs. Chaque pair tire les listes plus récentes et applique les suppressions. La date d'import d'origine est conservée. Une liste supprimée reste mémorisée, pour qu'un pair en retard ne la réinjecte pas. Un rattrapage périodique reprend les listes si une notification a été manquée. Les analyses déjà enregistrées ne changent qu'à la prochaine analyse. Le cache Trivy et les signatures ClamAV ne sont pas répliqués par ce mécanisme.
+
+Le journal d'audit reste local à chaque instance. À l'ouverture de **Administration**, la page lit les 50 dernières entrées de cette instance et de chaque pair, et indique l'instance sur chaque ligne. Ces entrées distantes ne sont pas recopiées dans la base locale. Si un pair ne répond pas, son journal manque et la page le signale.
+
 ## 1. Accès administrateur
 
 L’accès administrateur est accordé :
@@ -38,7 +42,7 @@ L’accès administrateur est accordé :
 
 ### Listes de CVE et bases de vulnérabilités
 
-Depuis **Administration → Vulnérabilités**, importez un fichier déjà téléchargé. RepoZ ne contacte aucune source.
+Depuis **Administration → Vulnérabilités**, importez un fichier déjà téléchargé. RepoZ ne contacte aucune source. Si des pairs sont déclarés, la liste est ensuite reprise par les autres instances.
 
 | Format | Contenu accepté |
 |--------|-----------------|
@@ -97,10 +101,11 @@ Une suppression utilisateur ne détruit pas tout de suite le fichier : il passe 
 - Configuration des spécialisations par type de dépôt
 - Activation éventuelle de la réplication, du tirage à la demande et de la notification des pairs
 - Consultation des pairs, des groupes et de la configuration masquée dans **Administration**
+- Consultation à la demande du journal d'audit de chaque pair, avec le nom de l'instance
 
 ## 7. Journaux et audit
 
-Toutes les actions sensibles (création de dépôt, changement d’ACL, imports de vulnérabilités, maintenance, etc.) sont journalisées et consultables dans l’interface.
+Toutes les actions sensibles (création de dépôt, changement d’ACL, imports de vulnérabilités, maintenance, etc.) sont journalisées et consultables dans l’interface. Sur une fédération, le journal d’**Administration** réunit les entrées récentes de cette instance et des pairs, chacune avec le nom de l’instance concernée. Un pair injoignable est signalé ; ses entrées ne sont pas conservées localement.
 
 ---
 

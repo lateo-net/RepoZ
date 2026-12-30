@@ -13,7 +13,7 @@ Alternative légère à Nexus Repository / JFrog Artifactory, orientée stockage
 - Authentification SSO Kerberos via reverse proxy + sssd (headers)
 - ACL fines par dépôt
 - Analyse antivirus (ClamAV) et vulnérabilités (listes CVE + Trivy)
-- Fédération légère entre instances (catalogue global, spécialisation, réplication optionnelle)
+- Fédération légère entre instances (catalogue global, spécialisation, réplication optionnelle, journal d'audit consultable depuis n'importe quelle instance)
 - Gestion complète depuis l’interface web
 - Prise en compte des fichiers déposés manuellement sur le filesystem
 
@@ -29,9 +29,9 @@ Cette version couvre le socle décrit dans l'architecture :
 - index pip (PEP 503), Debian, conda (`repodata.json`, métadonnées `.tar.bz2` et `.conda`), RPM via `createrepo_c` ;
 - registres npm, cargo (index sparse) et NuGet (flat container, recherche et enregistrement), servis à la demande ;
 - interface web, catalogue et API REST ;
-- échange entre instances : catalogue, transfert selon la spécialisation, réplication en tirant les fichiers, y compris à la demande et après notification d'un pair ;
+- échange entre instances : catalogue, transfert selon la spécialisation, réplication en tirant les fichiers, y compris à la demande et après notification d'un pair, et consultation à la demande du journal d'audit de chaque instance ;
 - analyse ClamAV optionnelle, détections signalées à l'administration, routines de maintenance en arrière-plan avec suivi et planification, corbeille et purge, relance groupée des analyses, export et import des métadonnées ;
-- import local de listes OSV, NVD, GitHub Advisory ou simples, rapprochement avec les paquets pip, Debian, RPM, npm, conda, cargo et NuGet selon l’ordre de versions de chaque écosystème ;
+- import local de listes OSV, NVD, GitHub Advisory ou simples, reprises ensuite par les pairs, et rapprochement avec les paquets pip, Debian, RPM, npm, conda, cargo et NuGet selon l’ordre de versions de chaque écosystème ;
 - Trivy hors-ligne si le binaire et un cache déposé par l'administrateur sont présents, avec un résultat par dépôt et par fichier ;
 - index Debian signés lorsque `signing.gpg_key` est configuré ;
 - paquet RPM de déploiement (`make rpm`).

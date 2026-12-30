@@ -62,8 +62,14 @@ type Store interface {
 	ListAuditByAction(ctx context.Context, action string, limit int) ([]AuditEntry, error)
 
 	ReplaceVulnList(ctx context.Context, name, format string, records []Vuln) error
+	ReplaceVulnListAt(ctx context.Context, name, format string, records []Vuln, importedAt time.Time) error
 	ListVulnLists(ctx context.Context) ([]VulnList, error)
+	GetVulnList(ctx context.Context, name string) (*VulnList, error)
+	VulnsOfList(ctx context.Context, name string) ([]Vuln, error)
 	DeleteVulnList(ctx context.Context, name string) error
+	DeleteVulnListAt(ctx context.Context, name string, deletedAt time.Time) error
+	GetVulnListDeletion(ctx context.Context, name string) (time.Time, error)
+	ListVulnListDeletions(ctx context.Context) ([]VulnListDeletion, error)
 	FindVulns(ctx context.Context, ecosystem, pkg string) ([]Vuln, error)
 	SaveScan(ctx context.Context, sc *ScanResult) error
 	ListScans(ctx context.Context, repositoryID int64, limit int) ([]ScanResult, error)

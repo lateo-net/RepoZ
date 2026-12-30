@@ -46,6 +46,7 @@ func (s *Server) handleVulnImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "vuln.import", fmt.Sprintf("%s %s %d", name, format, len(records)))
+	s.notifyVulnPeers(name, "vuln.import")
 	s.redirect(w, r, "/admin", fmt.Sprintf("liste %s importée (%d entrées, %s)", name, len(records), format), "")
 }
 
@@ -64,6 +65,7 @@ func (s *Server) handleVulnDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "vuln.delete", name)
+	s.notifyVulnPeers(name, "vuln.delete")
 	s.redirect(w, r, "/admin", "liste supprimée", "")
 }
 

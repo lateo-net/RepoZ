@@ -3,8 +3,10 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -789,6 +791,225 @@ func TestVulnImportAndScan(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("CVE-2024-0001")) {
 		t.Fatalf("page dépôt %d %s", res.StatusCode, body)
+	}
+}
+
+func TestVulnListReplication(t *testing.T) {
+	const secret = "secret-listes"
+	tsA, stA, _ := testTLSServerWith(t, func(cfg *config.Config) {
+		cfg.Name = "alpha"
+		cfg.Internal.SharedSecret = secret
+	})
+	admin := tlsClient(t, tsA)
+	login(t, tsA, admin, "admin", "password123")
+	csrf := pageCSRF(t, admin, tsA.URL+"/admin")
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("csrf", csrf)
+	_ = mw.WriteField("name", "demo")
+	fw, err := mw.CreateFormFile("file", "liste.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("pypi demo 1.0.0 CVE-2024-0001 HIGH\n"))
+	_ = mw.Close()
+	req, _ := http.NewRequest(http.MethodPost, tsA.URL+"/admin/vulns/import", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	res, err := admin.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("import %d", res.StatusCode)
+	}
+
+	res, err = tsA.Client().Get(tsA.URL + "/internal/vulns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("listes sans secret: %d", res.StatusCode)
+	}
+
+	caFile := writeTestCA(t, tsA)
+	tsB, stB, _ := testServerWith(t, func(cfg *config.Config) {
+		cfg.Name = "beta"
+		cfg.Internal.SharedSecret = secret
+		cfg.Internal.CAFile = caFile
+		cfg.Replication.Enabled = false
+		cfg.Peers = []config.Peer{{Name: "alpha", URL: tsA.URL}}
+	})
+	req, _ = http.NewRequest(http.MethodPost, tsB.URL+"/internal/notify", strings.NewReader(`{"instance":"alpha","name":"demo","action":"vuln.import"}`))
+	req.Header.Set("X-RepoZ-Secret", secret)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		t.Fatalf("notify %d", res.StatusCode)
+	}
+
+	var got *store.VulnList
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err = stB.GetVulnList(t.Context(), "demo")
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := stA.GetVulnList(t.Context(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Format != "simple" || got.Records != 1 || !got.ImportedAt.Equal(src.ImportedAt) {
+		t.Fatalf("liste répliquée %+v source %+v", got, src)
+	}
+	recs, err := stB.VulnsOfList(t.Context(), "demo")
+	if err != nil || len(recs) != 1 || recs[0].VulnID != "CVE-2024-0001" {
+		t.Fatalf("enregistrements %+v %v", recs, err)
+	}
+
+	csrf = pageCSRF(t, admin, tsA.URL+"/admin")
+	res, err = admin.PostForm(tsA.URL+"/admin/vulns/delete", url.Values{"csrf": {csrf}, "name": {"demo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	req, _ = http.NewRequest(http.MethodPost, tsB.URL+"/internal/notify", strings.NewReader(`{"instance":"alpha","name":"demo","action":"vuln.delete"}`))
+	req.Header.Set("X-RepoZ-Secret", secret)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, err = stB.GetVulnList(t.Context(), "demo")
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("liste encore présente: %v", err)
+	}
+	if err := srvSyncAgain(t, tsB, stB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stB.GetVulnList(t.Context(), "demo"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("liste réinjectée: %v", err)
+	}
+}
+
+func srvSyncAgain(t *testing.T, ts *httptest.Server, st *store.SQLStore) error {
+	t.Helper()
+	// La suppression distante ne doit pas être annulée par un nouveau tirage.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/internal/notify", strings.NewReader(`{"instance":"alpha","name":"demo","action":"vuln.delete"}`))
+	req.Header.Set("X-RepoZ-Secret", "secret-listes")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		_, err = st.GetVulnList(t.Context(), "demo")
+		if err == nil {
+			return err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil
+}
+
+func TestFederatedAudit(t *testing.T) {
+	const secret = "secret-audit"
+	tsA, _, _ := testTLSServerWith(t, func(cfg *config.Config) {
+		cfg.Name = "alpha"
+		cfg.Internal.SharedSecret = secret
+	})
+	adminA := tlsClient(t, tsA)
+	login(t, tsA, adminA, "admin", "password123")
+	csrf := pageCSRF(t, adminA, tsA.URL+"/admin")
+	res, err := adminA.PostForm(tsA.URL+"/admin/repos", url.Values{
+		"csrf": {csrf}, "name": {"auditdemo"}, "type": {"raw"}, "public": {"0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("création %d", res.StatusCode)
+	}
+
+	res, err = tsA.Client().Get(tsA.URL + "/internal/audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("audit sans secret: %d", res.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, tsA.URL+"/internal/audit?limit=20", nil)
+	req.Header.Set("X-RepoZ-Secret", secret)
+	res, err = tsA.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"instance":"alpha"`)) || !bytes.Contains(body, []byte("auditdemo")) {
+		t.Fatalf("audit interne %d %s", res.StatusCode, body)
+	}
+
+	caFile := writeTestCA(t, tsA)
+	tsB, stB, _ := testServerWith(t, func(cfg *config.Config) {
+		cfg.Name = "beta"
+		cfg.Internal.SharedSecret = secret
+		cfg.Internal.CAFile = caFile
+		cfg.Peers = []config.Peer{
+			{Name: "alpha", URL: tsA.URL},
+			{Name: "gamma", URL: "https://127.0.0.1:1"},
+		}
+	})
+	adminB := newClient(t)
+	login(t, tsB, adminB, "admin", "password123")
+	res, err = adminB.Get(tsB.URL + "/admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	text := string(page)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("admin beta %d", res.StatusCode)
+	}
+	if !strings.Contains(text, "auditdemo type=raw") || !strings.Contains(text, ">alpha<") || !strings.Contains(text, ">beta<") {
+		t.Fatalf("journal fédéré incomplet: %s", text)
+	}
+	if !strings.Contains(text, "Journal de gamma indisponible.") {
+		t.Fatalf("pair absent non signalé: %s", text)
+	}
+	local, err := stB.ListAudit(t.Context(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range local {
+		if strings.Contains(e.Detail, "auditdemo") {
+			t.Fatalf("entrée distante recopiée: %+v", e)
+		}
 	}
 }
 

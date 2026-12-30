@@ -218,7 +218,7 @@
 
 <div class="card">
   <h2>Vulnérabilités</h2>
-  <p class="meta">Import local uniquement : OSV (JSON, NDJSON, gzip ou zip), NVD 2.0 ou 1.1, GitHub Advisory, ou lignes <code>écosystème paquet version identifiant [sévérité]</code>. Aucune requête sortante. Le rapprochement suit l'ordre de versions de chaque écosystème : PEP 440, Debian, RPM ou SemVer.</p>
+  <p class="meta">Import local : OSV (JSON, NDJSON, gzip ou zip), NVD 2.0 ou 1.1, GitHub Advisory, ou lignes <code>écosystème paquet version identifiant [sévérité]</code>. Aucune requête sortante. Une liste importée ou supprimée est reprise par les pairs déclarés. Le rapprochement suit l'ordre de versions de chaque écosystème : PEP 440, Debian, RPM ou SemVer. Les analyses déjà enregistrées restent inchangées jusqu'à la prochaine analyse.</p>
   <form method="post" action="/admin/vulns/import" enctype="multipart/form-data" class="row">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Nom de la liste
@@ -361,18 +361,23 @@
 
 <div class="card">
   <h2>Journal d'audit</h2>
+  <p class="meta">Les 50 dernières entrées de cette instance et de chaque pair. Les journaux des pairs sont lus à l'ouverture de la page et ne sont pas recopiés dans la base locale.</p>
+  {{range .Data.AuditErrors}}
+    <div class="alert err">{{.}}</div>
+  {{end}}
   <table>
-    <thead><tr><th>Date</th><th>Acteur</th><th>Action</th><th>Détail</th></tr></thead>
+    <thead><tr><th>Date</th><th>Instance</th><th>Acteur</th><th>Action</th><th>Détail</th></tr></thead>
     <tbody>
     {{range .Data.Audit}}
       <tr>
         <td>{{fmtTime .At}}</td>
+        <td>{{.Instance}}</td>
         <td>{{.Actor}}</td>
         <td>{{.Action}}</td>
         <td>{{.Detail}}</td>
       </tr>
     {{else}}
-      <tr><td colspan="4" class="empty">Aucune entrée.</td></tr>
+      <tr><td colspan="5" class="empty">Aucune entrée.</td></tr>
     {{end}}
     </tbody>
   </table>

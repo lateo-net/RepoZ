@@ -2,11 +2,22 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"time"
 )
 
-// ReplaceVulnList remplace entièrement une liste nommée.
+// ReplaceVulnList remplace entièrement une liste nommée, avec l'heure courante.
 func (s *SQLStore) ReplaceVulnList(ctx context.Context, name, format string, records []Vuln) error {
+	return s.ReplaceVulnListAt(ctx, name, format, records, time.Time{})
+}
+
+// ReplaceVulnListAt remplace une liste en conservant la date d'import fournie.
+// Une date nulle prend l'heure courante. La suppression mémorisée pour ce nom est effacée.
+func (s *SQLStore) ReplaceVulnListAt(ctx context.Context, name, format string, records []Vuln, importedAt time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -16,9 +27,15 @@ func (s *SQLStore) ReplaceVulnList(ctx context.Context, name, format string, rec
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM vuln_lists WHERE name = ?`), name); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM vuln_list_deletions WHERE name = ?`), name); err != nil {
+		return err
+	}
 
 	var listID int64
-	now := nowUTC()
+	now := importedAt.UTC()
+	if now.IsZero() {
+		now = nowUTC()
+	}
 	if s.dialect == dialectPostgres {
 		err = tx.QueryRowContext(ctx, `
 			INSERT INTO vuln_lists (name, format, imported_at, records)
@@ -78,10 +95,132 @@ func (s *SQLStore) ListVulnLists(ctx context.Context) ([]VulnList, error) {
 	return out, rows.Err()
 }
 
-// DeleteVulnList supprime une liste et ses enregistrements.
+// GetVulnList retourne une liste par son nom.
+func (s *SQLStore) GetVulnList(ctx context.Context, name string) (*VulnList, error) {
+	var v VulnList
+	if s.dialect == dialectPostgres {
+		err := s.queryRow(ctx, `SELECT id, name, format, imported_at, records FROM vuln_lists WHERE name = ?`, name).
+			Scan(&v.ID, &v.Name, &v.Format, &v.ImportedAt, &v.Records)
+		if err != nil {
+			return nil, err
+		}
+		return &v, nil
+	}
+	var at string
+	err := s.queryRow(ctx, `SELECT id, name, format, imported_at, records FROM vuln_lists WHERE name = ?`, name).
+		Scan(&v.ID, &v.Name, &v.Format, &at, &v.Records)
+	if err != nil {
+		return nil, err
+	}
+	v.ImportedAt = parseTime(at)
+	return &v, nil
+}
+
+// VulnsOfList retourne les enregistrements d'une liste nommée.
+func (s *SQLStore) VulnsOfList(ctx context.Context, name string) ([]Vuln, error) {
+	list, err := s.GetVulnList(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return s.vulnsOfList(ctx, list.ID)
+}
+
+// DeleteVulnList supprime une liste, ses enregistrements, et mémorise la suppression.
 func (s *SQLStore) DeleteVulnList(ctx context.Context, name string) error {
-	_, err := s.exec(ctx, `DELETE FROM vuln_lists WHERE name = ?`, name)
-	return err
+	return s.DeleteVulnListAt(ctx, name, time.Time{})
+}
+
+// DeleteVulnListAt supprime une liste et enregistre la date de suppression fournie.
+// Une date nulle prend l'heure courante.
+func (s *SQLStore) DeleteVulnListAt(ctx context.Context, name string, deletedAt time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM vuln_lists WHERE name = ?`), name); err != nil {
+		return err
+	}
+	at := deletedAt.UTC()
+	if at.IsZero() {
+		at = nowUTC()
+	}
+	var stamp any = at
+	if s.dialect != dialectPostgres {
+		stamp = formatTime(at)
+	}
+	_, err = tx.ExecContext(ctx, s.rebind(`
+		INSERT INTO vuln_list_deletions (name, deleted_at) VALUES (?, ?)
+		ON CONFLICT(name) DO UPDATE SET deleted_at = excluded.deleted_at`), name, stamp)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetVulnListDeletion retourne la date de suppression mémorisée, ou une date nulle.
+func (s *SQLStore) GetVulnListDeletion(ctx context.Context, name string) (time.Time, error) {
+	if s.dialect == dialectPostgres {
+		var at time.Time
+		err := s.queryRow(ctx, `SELECT deleted_at FROM vuln_list_deletions WHERE name = ?`, name).Scan(&at)
+		if err == sql.ErrNoRows {
+			return time.Time{}, nil
+		}
+		return at, err
+	}
+	var raw string
+	err := s.queryRow(ctx, `SELECT deleted_at FROM vuln_list_deletions WHERE name = ?`, name).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parseTime(raw), nil
+}
+
+// ListVulnListDeletions retourne les suppressions de listes encore mémorisées.
+func (s *SQLStore) ListVulnListDeletions(ctx context.Context) ([]VulnListDeletion, error) {
+	rows, err := s.query(ctx, `SELECT name, deleted_at FROM vuln_list_deletions ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VulnListDeletion
+	for rows.Next() {
+		var d VulnListDeletion
+		if s.dialect == dialectPostgres {
+			if err := rows.Scan(&d.Name, &d.DeletedAt); err != nil {
+				return nil, err
+			}
+		} else {
+			var at string
+			if err := rows.Scan(&d.Name, &at); err != nil {
+				return nil, err
+			}
+			d.DeletedAt = parseTime(at)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// VulnListDigest calcule une empreinte stable d'une liste, indépendante de l'ordre des enregistrements.
+func VulnListDigest(format string, records []Vuln) string {
+	lines := make([]string, 0, len(records))
+	for _, v := range records {
+		lines = append(lines, fmt.Sprintf("%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s",
+			v.VulnID, v.Ecosystem, v.Package, v.Introduced, v.Fixed, v.ExactVersion, v.Severity, v.Summary))
+	}
+	sort.Strings(lines)
+	h := sha256.New()
+	_, _ = h.Write([]byte(format))
+	_, _ = h.Write([]byte{0})
+	for _, line := range lines {
+		_, _ = h.Write([]byte(line))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // FindVulns retourne les vulnérabilités d'un paquet dans un écosystème.
