@@ -265,8 +265,8 @@ func TestUploadDownloadACL(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("anonyme devrait être redirigé, status %d", res.StatusCode)
+	if res.StatusCode != http.StatusUnauthorized || res.Header.Get("WWW-Authenticate") == "" {
+		t.Fatalf("anonyme devrait recevoir 401, status %d", res.StatusCode)
 	}
 
 	// Compte sans droit.
@@ -524,10 +524,10 @@ func TestInternalCatalogAndReplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loc := res.Header.Get("Location")
+	body, _ = io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != http.StatusFound || !strings.Contains(loc, "/r/libs/a.bin") {
-		t.Fatalf("redirection %d %s", res.StatusCode, loc)
+	if res.StatusCode != http.StatusOK || string(body) != "aaa" {
+		t.Fatalf("proxy %d %s", res.StatusCode, body)
 	}
 }
 
@@ -1000,6 +1000,60 @@ func TestS3API(t *testing.T) {
 	}
 }
 
+func TestS3RangeAndVirtualHost(t *testing.T) {
+	ts, _, _ := testServerWith(t, func(cfg *config.Config) {
+		cfg.S3.AccessKey = "AKIA"
+		cfg.S3.SecretKey = "secret"
+		cfg.S3.User = "admin"
+		cfg.S3.VirtualHost = "s3.lan"
+	})
+	res := s3Call(t, http.MethodPut, ts.URL+"/s3/photos", nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("création %d", res.StatusCode)
+	}
+	res = s3Call(t, http.MethodPut, ts.URL+"/s3/photos/note.txt", []byte("abcdef"))
+	etag := strings.Trim(res.Header.Get("ETag"), `"`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || len(etag) != 32 {
+		t.Fatalf("put %d etag %q", res.StatusCode, etag)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/s3/photos/note.txt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = req.URL.Host
+	req.Header.Set("Range", "bytes=1-3")
+	s3.Sign(req, nil, "AKIA", "secret", "us-east-1", time.Now())
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusPartialContent || string(body) != "bcd" {
+		t.Fatalf("range %d %q", res.StatusCode, body)
+	}
+
+	req, err = http.NewRequest(http.MethodGet, ts.URL+"/note.txt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "photos.s3.lan"
+	req.Header.Set("Range", "bytes=0-1")
+	s3.Sign(req, nil, "AKIA", "secret", "us-east-1", time.Now())
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusPartialContent || string(body) != "ab" {
+		t.Fatalf("virtual %d %q", res.StatusCode, body)
+	}
+}
+
 func xmlTag(body, tag string) string {
 	start := "<" + tag + ">"
 	end := "</" + tag + ">"
@@ -1283,4 +1337,107 @@ func nugetTestPackage(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestNuGetRegistration(t *testing.T) {
+	ts, _ := testServer(t)
+	admin := newClient(t)
+	login(t, ts, admin, "admin", "password123")
+	csrf := pageCSRF(t, admin, ts.URL+"/admin")
+	res, err := admin.PostForm(ts.URL+"/admin/repos", url.Values{
+		"csrf": {csrf}, "name": {"nuget"}, "type": {"nuget"}, "public": {"1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/repos/nuget/artifacts/Demo.Lib.1.2.3.nupkg", bytes.NewReader(nugetTestPackage(t)))
+	req.SetBasicAuth("admin", "password123")
+	res, err = admin.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("nupkg %d", res.StatusCode)
+	}
+
+	res, err = http.Get(ts.URL + "/r/nuget/index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), "RegistrationsBaseUrl/3.6.0") {
+		t.Fatalf("index %d %s", res.StatusCode, body)
+	}
+	res, err = http.Get(ts.URL + "/r/nuget/v3/registration/demo.lib/index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"version":"1.2.3"`) {
+		t.Fatalf("registration %d %s", res.StatusCode, body)
+	}
+}
+
+func TestPipPublishAndPasswordChange(t *testing.T) {
+	ts, _ := testServer(t)
+	admin := newClient(t)
+	login(t, ts, admin, "admin", "password123")
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/admin/repos", strings.NewReader("csrf="+url.QueryEscape(pageCSRF(t, admin, ts.URL+"/admin"))+"&name=pypi&type=pip"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := admin.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField(":action", "file_upload")
+	fw, err := mw.CreateFormFile("content", "demo-1.0.0-py3-none-any.whl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("roue-twine"))
+	_ = mw.Close()
+	pub, _ := http.NewRequest(http.MethodPost, ts.URL+"/r/pypi/", &buf)
+	pub.Header.Set("Content-Type", mw.FormDataContentType())
+	pub.SetBasicAuth("admin", "password123")
+	res, err = http.DefaultClient.Do(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("twine %d", res.StatusCode)
+	}
+	idx, _ := http.NewRequest(http.MethodGet, ts.URL+"/r/pypi/simple/demo/", nil)
+	idx.SetBasicAuth("admin", "password123")
+	res, err = http.DefaultClient.Do(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), "demo-1.0.0-py3-none-any.whl") {
+		t.Fatalf("index après twine %d %s", res.StatusCode, body)
+	}
+
+	csrf := pageCSRF(t, admin, ts.URL+"/account")
+	form := url.Values{"csrf": {csrf}, "current": {"password123"}, "password": {"password456"}, "confirm": {"password456"}}
+	res, err = admin.PostForm(ts.URL+"/account/password", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("changement de mot de passe %d", res.StatusCode)
+	}
+	fresh := newClient(t)
+	login(t, ts, fresh, "admin", "password456")
 }

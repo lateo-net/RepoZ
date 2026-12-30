@@ -6,11 +6,11 @@ La version actuelle permet de créer des dépôts, des comptes locaux et des ACL
 
 ## Fédération
 
-`internal.shared_secret` (ou `REPOZ_SHARED_SECRET`) authentifie les appels entre instances (`X-RepoZ-Secret`). Les pairs sont listés dans `peers`, avec une URL HTTPS. Un certificat doit être signé par la CA du réseau : `internal.ca_file` l'ajoute au magasin de confiance si elle n'y est pas déjà. `specializations` indique quelle instance stocke chaque type : si cette instance n’est pas dans la liste, l’envoi est transféré vers un pair compétent. `specialization_fallback` vaut `local` (garder le fichier ici si le pair ne répond pas) ou `reject`.
+Les pairs sont listés dans `peers`, avec une URL HTTPS. Un certificat doit être signé par la CA du réseau : si `internal.ca_file` est renseigné, seule cette CA est acceptée. `internal.shared_secret` (ou `REPOZ_SHARED_SECRET`) est facultatif et, s'il est présent, authentifie les appels entre instances (`X-RepoZ-Secret`). Sans secret, ces appels exigent HTTPS. `specializations` indique quelle instance stocke chaque type : si cette instance n’est pas dans la liste, l’envoi est transféré vers un pair compétent. Un dépôt RAW suit aussi l’extension du fichier. `specialization_fallback` vaut `local` (garder le fichier ici si le pair ne répond pas, puis le renvoyer plus tard) ou `reject`. L’administration affiche le dernier contact des pairs et l’état de réplication.
 
-`replication.enabled` recopie périodiquement, depuis les pairs, les artefacts des dépôts qui existent déjà localement. `replication.repos` limite cette copie ; une liste vide concerne tous les dépôts. Tant que la réplication est active, un téléchargement d'un fichier absent le tire d'abord depuis le pair qui le possède, puis le sert. Si la réplication est coupée, le téléchargement est redirigé vers ce pair.
+`replication.enabled` recopie périodiquement, depuis les pairs, les artefacts des dépôts qui existent déjà localement. `replication.repos` limite cette copie ; une liste vide concerne tous les dépôts. Tant que la réplication est active, un téléchargement d'un fichier absent le tire d'abord depuis le pair qui le possède, puis le sert. Si la réplication est coupée, cette instance relaie le fichier depuis le pair.
 
-Après un dépôt, une restauration ou une suppression, l'instance prévient les pairs par `POST /internal/notify`. Le pair oublie son cache de catalogue. Si sa réplication est active, il tire le fichier annoncé. Une suppression distante ne retire pas la copie locale : elle cesse seulement d'être annoncée.
+Après un dépôt, une restauration ou une suppression, l'instance prévient les pairs par `POST /internal/notify`. Le pair oublie son cache de catalogue. Si sa réplication est active, il tire le fichier annoncé. Une suppression distante ne retire pas la copie locale : elle cesse seulement d'être annoncée. Si deux copies du même chemin ont des empreintes différentes, la plus récente l'emporte et le conflit apparaît dans **Administration**.
 
 ## 1. Accès administrateur
 
@@ -43,10 +43,11 @@ Depuis **Administration → Vulnérabilités**, importez un fichier déjà tél�
 | **simple** | une entrée par ligne : `écosystème paquet version identifiant [sévérité]` |
 | **OSV** | objet JSON, tableau, NDJSON, gzip, ou zip de fichiers JSON |
 | **NVD** | JSON 2.0 (`vulnerabilities`) ou 1.1 (`CVE_Items`), gzip accepté |
+| **GitHub Advisory** | JSON `ghsa_id` avec `vulnerabilities`, ou export OSV du dépôt d'avis |
 
 Seuls les CPE dont le vendeur est `python` / `pypi`, `debian`, `npm` / `nodejs` ou `redhat` / `fedoraproject` sont retenus, et seulement avec une version exacte. Les écosystèmes reconnus sont `pypi`, `debian`, `npm`, `rpm`, `cargo`, `go` et `maven`. L’import est borné à 200 000 enregistrements et 512 Mio.
 
-Le bouton **Analyser** d’un dépôt pip, Debian, RPM ou npm rapproche le nom de fichier (roue, sdist, `.deb`, `.rpm`, archive npm). La comparaison suit l’écosystème : PEP 440 pour pip, l’ordre Debian pour les `.deb`, l’ordre RPM, et SemVer pour npm. `1.9` précède `1.10`, une préversion précède la version finale, et le tilde Debian ou RPM précède la version sans tilde. En PEP 440, `1.0` équivaut à `1.0.0`. Une version OSV listée explicitement ne s’étend pas à l’intervalle.
+Le bouton **Analyser** d’un dépôt pip, Debian, RPM, npm, conda, cargo ou NuGet rapproche le nom de fichier. La comparaison suit l’écosystème : PEP 440 pour pip et conda, l’ordre Debian pour les `.deb`, l’ordre RPM, et SemVer pour npm, cargo et NuGet. `1.9` précède `1.10`, une préversion précède la version finale, et le tilde Debian ou RPM précède la version sans tilde. En PEP 440, `1.0` équivaut à `1.0.0`. Une version OSV listée explicitement ne s’étend pas à l’intervalle.
 
 #### Sources à préparer hors ligne
 
@@ -54,6 +55,7 @@ Le bouton **Analyser** d’un dépôt pip, Debian, RPM ou npm rapproche le nom d
 |--------|-----|----------|
 | **OSV** | https://osv.dev/ et https://osv-vulnerabilities.storage.googleapis.com/ | Le plus adapté à un import par écosystème |
 | **NVD** | https://nvd.nist.gov/vuln/data-feeds | Beaucoup d’entrées sans paquet exploitable sont ignorées |
+| **GitHub Advisory** | https://github.com/advisories | Export JSON ou clone du dépôt, déjà au format OSV |
 | **Trivy DB** | https://aquasecurity.github.io/trivy/ | Bundle à déposer, pas à laisser Trivy télécharger |
 
 #### Définitions Trivy
@@ -82,9 +84,9 @@ Une suppression utilisateur ne détruit pas tout de suite le fichier : il passe 
 
 ## 5. Export et import
 
-**Exporter la configuration et les métadonnées** écrit `data_dir/exports/repoz-export-<id>.json`. Le fichier contient les comptes, les ACL, les métadonnées d’artefacts, les jetons sous forme de hash, les listes de vulnérabilités et les derniers résultats d’analyse. Les empreintes de mots de passe y figurent : traitez l’export comme un secret. Les secrets de configuration (`session_secret`, mot de passe bootstrap, secret interne, clé S3, mot de passe éventuel du DSN) sont remplacés par `***`.
+**Exporter la configuration et les métadonnées** écrit `data_dir/exports/repoz-export-<id>.json`. Le fichier contient les comptes, les ACL, les métadonnées d’artefacts, les jetons sous forme de hash, les listes de vulnérabilités et les derniers résultats d’analyse. Les empreintes de mots de passe y figurent : traitez l’export comme un secret. Les secrets de configuration (`session_secret`, mot de passe bootstrap, secret interne, `s3.access_key`, `s3.secret_key`, mot de passe éventuel du DSN) sont remplacés par `***`.
 
-**Importer** restaure ces métadonnées. Les fichiers des dépôts ne sont pas dans l’export : ils doivent déjà être présents dans `data_dir/data`, puis un rescan peut réaligner la base si besoin. Si l’export contient une configuration et que le serveur a chargé un fichier, ce fichier est réécrit ; les champs secrets vides ou masqués conservent les valeurs en cours. Le processus continue avec l’ancienne configuration jusqu’au redémarrage.
+**Importer** restaure ces métadonnées. Les fichiers des dépôts ne sont pas dans l’export : ils doivent déjà être présents dans `data_dir/data`, puis un rescan peut réaligner la base si besoin. Si l’export contient une configuration et que le serveur a chargé un fichier, ce fichier est réécrit ; les champs secrets vides ou masqués conservent les valeurs en cours. Si le fichier de configuration n'est pas accessible en écriture, la copie est enregistrée dans `data_dir/config.imported.json`. Le processus continue avec l’ancienne configuration jusqu’au redémarrage.
 
 ## 6. Fédération (instances multiples)
 

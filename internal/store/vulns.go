@@ -204,6 +204,18 @@ func (s *SQLStore) LatestArtifactScans(ctx context.Context, repositoryID int64) 
 		}
 		id := art.Int64
 		sc.ArtifactID = &id
+		if prev, ok := out[id]; ok && prev.Scanner != sc.Scanner {
+			if sc.Status == "findings" || prev.Status == "findings" {
+				sc.Status = "findings"
+			}
+			sc.Summary = prev.Summary + " — " + sc.Summary
+			if prev.Detail != "" && sc.Detail != "" {
+				sc.Detail = prev.Detail + "\n" + sc.Detail
+			} else if prev.Detail != "" {
+				sc.Detail = prev.Detail
+			}
+			sc.Scanner = prev.Scanner + "+" + sc.Scanner
+		}
 		out[id] = sc
 	}
 	return out, rows.Err()

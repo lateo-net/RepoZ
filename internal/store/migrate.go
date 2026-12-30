@@ -163,6 +163,7 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 		{2, sqliteVulnMigrations},
 		{3, sqliteJobMigrations},
 		{4, sqliteTrashMigrations},
+		{5, sqlitePeerMigrations},
 	}
 	if s.dialect == dialectPostgres {
 		boot = postgresMigrations[0]
@@ -174,6 +175,7 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 			{2, postgresVulnMigrations},
 			{3, postgresJobMigrations},
 			{4, postgresTrashMigrations},
+			{5, postgresPeerMigrations},
 		}
 	}
 
@@ -325,4 +327,44 @@ var sqliteTrashMigrations = []string{
 
 var postgresTrashMigrations = []string{
 	`ALTER TABLE artifacts ADD COLUMN deleted_at TIMESTAMPTZ`,
+}
+
+var sqlitePeerMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS peers (
+		name TEXT PRIMARY KEY,
+		url TEXT NOT NULL,
+		last_seen TEXT,
+		last_error TEXT NOT NULL DEFAULT '',
+		artifact_count INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE TABLE IF NOT EXISTS replication_status (
+		peer_name TEXT NOT NULL,
+		repo TEXT NOT NULL,
+		path TEXT NOT NULL,
+		sha256 TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL,
+		detail TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY (peer_name, repo, path)
+	)`,
+}
+
+var postgresPeerMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS peers (
+		name TEXT PRIMARY KEY,
+		url TEXT NOT NULL,
+		last_seen TIMESTAMPTZ,
+		last_error TEXT NOT NULL DEFAULT '',
+		artifact_count INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE TABLE IF NOT EXISTS replication_status (
+		peer_name TEXT NOT NULL,
+		repo TEXT NOT NULL,
+		path TEXT NOT NULL,
+		sha256 TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL,
+		detail TEXT NOT NULL DEFAULT '',
+		updated_at TIMESTAMPTZ NOT NULL,
+		PRIMARY KEY (peer_name, repo, path)
+	)`,
 }

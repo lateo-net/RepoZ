@@ -1,10 +1,53 @@
 package index
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
 	"strings"
 
 	"github.com/repoz/repoz/internal/store"
 )
+
+// ReadNPMPackage lit package.json dans l'archive et renvoie les champs utiles au client.
+func ReadNPMPackage(tgz []byte) (map[string]any, bool) {
+	zr, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		return nil, false
+	}
+	defer zr.Close()
+	tr := tar.NewReader(zr)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return nil, false
+		}
+		base := hdr.Name
+		if i := strings.LastIndex(base, "/"); i >= 0 {
+			base = base[i+1:]
+		}
+		if base != "package.json" {
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(tr, 1<<20))
+		if err != nil {
+			return nil, false
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(body, &doc); err != nil {
+			return nil, false
+		}
+		out := map[string]any{}
+		for _, key := range []string{"dependencies", "peerDependencies", "optionalDependencies", "bin", "engines", "os", "cpu", "description"} {
+			if v, ok := doc[key]; ok {
+				out[key] = v
+			}
+		}
+		return out, true
+	}
+}
 
 // NPMRelease décrit une version publiée dans un dépôt npm.
 type NPMRelease struct {

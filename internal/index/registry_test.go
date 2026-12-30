@@ -48,6 +48,12 @@ func TestBuildConda(t *testing.T) {
 	if !strings.Contains(page, `"packages.conda"`) || !strings.Contains(page, `python \u003e=3`) {
 		t.Fatal(page)
 	}
+	if !strings.Contains(string(files["channeldata.json"]), `"demo"`) {
+		t.Fatal(string(files["channeldata.json"]))
+	}
+	if len(files["noarch/current_repodata.json"]) == 0 {
+		t.Fatal("current_repodata.json manquant")
+	}
 }
 
 func TestNPMAndCargoNames(t *testing.T) {

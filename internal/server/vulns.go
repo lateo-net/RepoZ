@@ -19,6 +19,7 @@ func (s *Server) handleVulnImport(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		s.redirect(w, r, "/admin", "", "envoi invalide")
 		return
@@ -71,6 +72,7 @@ func (s *Server) handleTrivyCache(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<30)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		s.redirect(w, r, "/admin", "", "envoi invalide")
 		return
@@ -119,7 +121,7 @@ func (s *Server) handleRepoScan(w http.ResponseWriter, r *http.Request) {
 	}
 	status, summary, detail := vuln.FormatHits(hits)
 	if trivyCacheReady(s.cfg.TrivyCachePath()) {
-		tStatus, tSum, tDetail, tErr := vuln.RunTrivy(r.Context(), s.cfg.Trivy.Binary, s.cfg.TrivyCachePath(), filepath.Join(s.cfg.DataPath(), rp.Name))
+		tStatus, tSum, tDetail, findings, tErr := vuln.RunTrivyFindings(r.Context(), s.cfg.Trivy.Binary, s.cfg.TrivyCachePath(), filepath.Join(s.cfg.DataPath(), rp.Name))
 		if tErr != nil {
 			note := "Trivy non exécuté : " + tErr.Error()
 			if summary != "" && summary != "aucune correspondance" {
@@ -136,6 +138,9 @@ func (s *Server) handleRepoScan(w http.ResponseWriter, r *http.Request) {
 			Summary:      tSum,
 			Detail:       tDetail,
 		}); err != nil {
+			s.redirect(w, r, back, "", err.Error())
+			return
+		} else if err := s.saveArtifactTrivy(r.Context(), *rp, findings); err != nil {
 			s.redirect(w, r, back, "", err.Error())
 			return
 		}
@@ -176,6 +181,46 @@ func (s *Server) saveArtifactScans(ctx context.Context, rp store.Repository, hit
 		id := a.ID
 		if err := s.store.SaveScan(ctx, &store.ScanResult{
 			RepositoryID: rp.ID, ArtifactID: &id, Scanner: "list",
+			Status: status, Summary: summary, Detail: detail,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// saveArtifactTrivy enregistre le résultat Trivy de chaque artefact visé.
+func (s *Server) saveArtifactTrivy(ctx context.Context, rp store.Repository, findings []vuln.TrivyFinding) error {
+	arts, err := s.store.ListAllArtifacts(ctx, rp.ID)
+	if err != nil {
+		return err
+	}
+	byPath := map[string][]vuln.TrivyFinding{}
+	for _, f := range findings {
+		target := strings.ReplaceAll(f.Target, "\\", "/")
+		for _, a := range arts {
+			rel := a.RelPath()
+			if target == rel || strings.HasSuffix(target, "/"+rel) || strings.HasSuffix(target, "/"+a.Filename) {
+				byPath[rel] = append(byPath[rel], f)
+				break
+			}
+		}
+	}
+	for _, a := range arts {
+		hits := byPath[a.RelPath()]
+		status, summary, detail := "clean", "Trivy : aucune vulnérabilité", ""
+		if len(hits) > 0 {
+			var lines []string
+			for _, h := range hits {
+				lines = append(lines, fmt.Sprintf("%s %s %s %s — %s", h.Severity, h.ID, h.Pkg, h.Version, h.Title))
+			}
+			status = "findings"
+			summary = fmt.Sprintf("Trivy : %d vulnérabilité(s)", len(hits))
+			detail = strings.Join(lines, "\n")
+		}
+		id := a.ID
+		if err := s.store.SaveScan(ctx, &store.ScanResult{
+			RepositoryID: rp.ID, ArtifactID: &id, Scanner: "trivy",
 			Status: status, Summary: summary, Detail: detail,
 		}); err != nil {
 			return err

@@ -2,6 +2,7 @@
 /repoz
 /bin/
 *.exe
+/rpmbuild/
 
 # Données locales de développement
 /data/

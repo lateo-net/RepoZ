@@ -24,7 +24,11 @@ func main() {
 	cfg, err := config.Load(cfgPath)
 	configLoaded := err == nil
 	if err != nil {
-		slog.Warn("impossible de charger la configuration, utilisation des valeurs par défaut", "error", err, "path", cfgPath)
+		if os.Getenv("REPOZ_CONFIG") != "" || !os.IsNotExist(err) {
+			slog.Error("configuration illisible", "error", err, "path", cfgPath)
+			os.Exit(1)
+		}
+		slog.Warn("fichier de configuration absent, utilisation des valeurs par défaut", "path", cfgPath)
 		cfg = config.Default()
 	}
 
@@ -74,7 +78,12 @@ func main() {
 		os.Exit(1)
 	}
 	if created && cfg.Bootstrap.Password == "" {
-		logger.Warn("compte administrateur initial créé — changez ce mot de passe", "username", cfg.Bootstrap.Username, "password", password)
+		pwPath := filepath.Join(cfg.DataDir, "bootstrap-password")
+		if err := os.WriteFile(pwPath, []byte(password+"\n"), 0600); err != nil {
+			logger.Error("écriture du mot de passe initial", "error", err)
+			os.Exit(1)
+		}
+		logger.Warn("compte administrateur initial créé — changez ce mot de passe", "username", cfg.Bootstrap.Username, "password_file", pwPath)
 	} else if created {
 		logger.Info("compte administrateur initial créé", "username", cfg.Bootstrap.Username)
 	}

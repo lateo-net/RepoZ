@@ -144,8 +144,57 @@
     {{end}}
     </tbody>
   </table>
-  <p class="meta">Réplication {{if .Data.Config.Replication.Enabled}}activée{{else}}coupée{{end}}. Maintenance planifiée : {{if .Data.Config.Maintenance.Interval}}{{.Data.Config.Maintenance.Interval}}{{else}}coupée{{end}}. Les URL des pairs doivent être en HTTPS. <code>internal.ca_file</code> ajoute la CA du réseau si elle n'est pas déjà dans le magasin du système.</p>
+  <p class="meta">Réplication {{if .Data.Config.Replication.Enabled}}activée{{else}}coupée{{end}}. Maintenance planifiée : {{if .Data.Config.Maintenance.Interval}}{{.Data.Config.Maintenance.Interval}}{{else}}coupée{{end}}. Les URL des pairs doivent être en HTTPS. Si <code>internal.ca_file</code> est renseigné, seule cette CA est acceptée. Le secret partagé reste facultatif : sans lui, les appels internes exigent HTTPS.</p>
+  {{if .Data.PeerStatus}}
+  <table>
+    <thead><tr><th>Pair vu</th><th>Dernier contact</th><th>Artefacts</th><th>Erreur</th></tr></thead>
+    <tbody>
+    {{range .Data.PeerStatus}}
+      <tr>
+        <td>{{.Name}}</td>
+        <td>{{if .LastSeen.IsZero}}—{{else}}{{fmtTime .LastSeen}}{{end}}</td>
+        <td>{{.ArtifactCount}}</td>
+        <td>{{if .LastError}}{{.LastError}}{{else}}—{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+  {{if .Data.Replication}}
+  <table>
+    <thead><tr><th>Réplication</th><th>Chemin</th><th>État</th><th>Détail</th></tr></thead>
+    <tbody>
+    {{range .Data.Replication}}
+      <tr>
+        <td>{{.PeerName}}</td>
+        <td>{{.Repo}}/{{.Path}}</td>
+        <td>{{.Status}}</td>
+        <td>{{.Detail}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
 </div>
+
+{{if .Data.Conflicts}}
+<div class="card">
+  <h2>Conflits de réplication</h2>
+  <table>
+    <thead><tr><th>Date</th><th>Pair</th><th>Détail</th></tr></thead>
+    <tbody>
+    {{range .Data.Conflicts}}
+      <tr>
+        <td>{{fmtTime .At}}</td>
+        <td>{{.Actor}}</td>
+        <td>{{.Detail}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="meta">Quand deux copies diffèrent, la plus récente l'emporte. Un conflit plus ancien que la copie locale est conservé et journalisé.</p>
+</div>
+{{end}}
 
 {{if .Data.NotifyAdmin}}
 <div class="card">
@@ -169,7 +218,7 @@
 
 <div class="card">
   <h2>Vulnérabilités</h2>
-  <p class="meta">Import local uniquement : OSV (JSON, NDJSON, gzip ou zip), NVD 2.0 ou 1.1, ou lignes <code>écosystème paquet version identifiant [sévérité]</code>. Aucune requête sortante. Le rapprochement de versions est une heuristique, pas un solveur PEP 440 ou Debian.</p>
+  <p class="meta">Import local uniquement : OSV (JSON, NDJSON, gzip ou zip), NVD 2.0 ou 1.1, GitHub Advisory, ou lignes <code>écosystème paquet version identifiant [sévérité]</code>. Aucune requête sortante. Le rapprochement suit l'ordre de versions de chaque écosystème : PEP 440, Debian, RPM ou SemVer.</p>
   <form method="post" action="/admin/vulns/import" enctype="multipart/form-data" class="row">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Nom de la liste
@@ -261,7 +310,7 @@
     </label>
     <button class="secondary" type="submit">Relancer les analyses</button>
   </form>
-  <p class="meta">Ces actions partent en arrière-plan. Une seule tâche s'exécute à la fois ; la page se rafraîchit tant qu'elle est en cours. Le rescan intègre les fichiers déposés à la main et retire les métadonnées orphelines. Les chemins contenant <code>.repoz-ignore</code> sont ignorés. Les index pip et Debian sont aussi recalculés à chaque dépôt. RPM utilise <code>createrepo_c</code> s'il est installé. L'antivirus ne supprime pas un fichier déjà stocké : une détection est seulement journalisée.</p>
+  <p class="meta">Ces actions partent en arrière-plan. Une seule tâche s'exécute à la fois ; la page se rafraîchit tant qu'elle est en cours. Le rescan intègre les fichiers déposés à la main et retire les métadonnées orphelines. Les chemins contenant <code>.repoz-ignore</code> sont ignorés. Les index pip, Debian, conda et RPM sont recalculés à chaque dépôt. RPM utilise <code>createrepo_c</code> s'il est installé. Un fichier infecté découvert au rescan est retiré du disque et journalisé.</p>
 </div>
 
 <div class="card">

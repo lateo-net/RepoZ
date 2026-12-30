@@ -9,7 +9,11 @@
 <p class="meta">Index pip : <code>/r/{{.Data.Repo.Name}}/simple/</code></p>
 {{end}}
 {{if eq .Data.Repo.Type "deb"}}
-<p class="meta">Ligne apt : <code>deb [trusted=yes] http://hôte/r/{{.Data.Repo.Name}}/ ./</code></p>
+{{if .Data.DebSigned}}
+<p class="meta">Ligne apt : <code>deb [signed-by=/usr/share/keyrings/repoz.gpg] http://hôte/r/{{.Data.Repo.Name}} local main</code>. Clé publique : <a href="/r/{{.Data.Repo.Name}}/repoz-archive-key.asc">repoz-archive-key.asc</a>.</p>
+{{else}}
+<p class="meta">Ligne apt : <code>deb [trusted=yes] http://hôte/r/{{.Data.Repo.Name}} local main</code></p>
+{{end}}
 {{end}}
 {{if eq .Data.Repo.Type "conda"}}
 <p class="meta">Canal conda : <code>http://hôte/r/{{.Data.Repo.Name}}</code> — déposez les paquets dans <code>noarch/</code> ou <code>linux-64/</code>.</p>

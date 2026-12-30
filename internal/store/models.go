@@ -130,6 +130,26 @@ type ArtifactListOptions struct {
 	Offset int
 }
 
+// PeerStatus est le dernier état connu d'une instance pair.
+type PeerStatus struct {
+	Name          string
+	URL           string
+	LastSeen      time.Time
+	LastError     string
+	ArtifactCount int
+}
+
+// ReplicationStatus suit la copie d'un artefact depuis un pair.
+type ReplicationStatus struct {
+	PeerName  string
+	Repo      string
+	Path      string
+	SHA256    string
+	Status    string
+	Detail    string
+	UpdatedAt time.Time
+}
+
 // Job est une tâche de maintenance suivie dans l'interface.
 type Job struct {
 	ID         int64

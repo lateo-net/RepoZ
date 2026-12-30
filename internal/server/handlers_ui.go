@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/repoz/repoz/internal/auth"
 	"github.com/repoz/repoz/internal/authz"
@@ -27,7 +28,7 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	csrf, err := s.issueLoginCSRF(w)
+	csrf, err := s.issueLoginCSRF(w, r)
 	if err != nil {
 		http.Error(w, "erreur interne", http.StatusInternalServerError)
 		return
@@ -42,18 +43,26 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
+	if s.loginBlocked(r) {
+		_ = s.store.AppendAudit(r.Context(), username, "auth.login_failed", "trop de tentatives")
+		s.redirect(w, r, "/login", "", "trop de tentatives, réessayez plus tard")
+		return
+	}
 	u, err := s.store.GetUserByUsername(r.Context(), username)
 	if err != nil || u.Source != "local" || !auth.CheckPassword(u.PasswordHash, password) {
+		s.loginFailed(r)
+		_ = s.store.AppendAudit(r.Context(), username, "auth.login_failed", "identifiants invalides")
 		s.redirect(w, r, "/login", "", "identifiants invalides")
 		return
 	}
+	s.loginSucceeded(r)
 	groups, err := s.store.UserGroupNames(r.Context(), u.ID)
 	if err != nil {
 		http.Error(w, "erreur interne", http.StatusInternalServerError)
 		return
 	}
 	id := userIdentity(u, groups, false, nil)
-	if err := s.setSession(w, id); err != nil {
+	if err := s.setSession(w, r, id); err != nil {
 		http.Error(w, "erreur interne", http.StatusInternalServerError)
 		return
 	}
@@ -65,7 +74,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if id := identityFrom(r); id != nil {
 		_ = s.store.AppendAudit(r.Context(), id.Username, "auth.logout", "")
 	}
-	s.clearSession(w)
+	s.clearSession(w, r)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -145,6 +154,7 @@ func (s *Server) handleRepo(w http.ResponseWriter, r *http.Request) {
 		"CanWrite":      authz.Allows(role, authz.RoleWrite),
 		"CanAdmin":      authz.Allows(role, authz.RoleAdmin),
 		"Indexable":     index.Supported(repo.Type),
+		"DebSigned":     repo.Type == "deb" && s.cfg.Signing.GPGKey != "",
 		"Scans":         scans,
 		"ArtifactScans": artifactScans,
 		"Trash":         trash,
@@ -224,7 +234,7 @@ func (s *Server) handleRestoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/repos/"+rp.Name, "", err.Error())
 		return
 	}
-	if index.Supported(rp.Type) && rp.Type != "rpm" && !index.IsGenerated(rp.Type, rel) {
+	if index.Supported(rp.Type) && !index.IsGenerated(rp.Type, rel) {
 		if err := s.writeIndex(r.Context(), *rp, actorName(identityFrom(r))); err != nil {
 			s.logger.Warn("génération d'index", "repo", rp.Name, "error", err)
 		}
@@ -249,6 +259,9 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
+			if s.proxyFromPeer(w, r, rp.Name, rel) {
+				return
+			}
 			if loc := s.peerLocation(r.Context(), rp.Name, rel); loc != "" {
 				http.Redirect(w, r, loc, http.StatusFound)
 				return
@@ -355,14 +368,34 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 			s.redirect(w, r, "/account", "", "dépôt inconnu")
 			return
 		}
+		role, err := s.authz.Role(r.Context(), id, rp)
+		if err != nil || !authz.Allows(role, authz.RoleRead) {
+			s.redirect(w, r, "/account", "", "dépôt inaccessible")
+			return
+		}
 		repoID = &rp.ID
+	}
+	var expires *time.Time
+	if raw := strings.TrimSpace(r.FormValue("expires")); raw != "" {
+		when, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			s.redirect(w, r, "/account", "", "date d'expiration invalide")
+			return
+		}
+		// La date saisie reste valable jusqu'à la fin de ce jour, en UTC.
+		end := when.UTC().Add(24*time.Hour - time.Second)
+		if !end.After(time.Now()) {
+			s.redirect(w, r, "/account", "", "la date d'expiration est déjà passée")
+			return
+		}
+		expires = &end
 	}
 	plain, hash, err := auth.NewToken()
 	if err != nil {
 		http.Error(w, "erreur interne", http.StatusInternalServerError)
 		return
 	}
-	tok := &store.Token{UserID: id.UserID, Name: name, TokenHash: hash, RepositoryID: repoID}
+	tok := &store.Token{UserID: id.UserID, Name: name, TokenHash: hash, RepositoryID: repoID, ExpiresAt: expires}
 	if err := s.store.CreateToken(r.Context(), tok); err != nil {
 		s.redirect(w, r, "/account", "", err.Error())
 		return
@@ -375,6 +408,49 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	// Le secret n'est rendu que dans cette réponse, jamais dans l'URL.
 	s.renderView(w, r, "account", "Compte", map[string]any{"Tokens": tokens}, "jeton (copiez-le maintenant) : "+plain, "")
+}
+
+func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUser(w, r) {
+		return
+	}
+	id := identityFrom(r)
+	if id.Source != "local" {
+		s.redirect(w, r, "/account", "", "le mot de passe d'un compte SSO se change dans l'annuaire")
+		return
+	}
+	u, err := s.store.GetUserByID(r.Context(), id.UserID)
+	if err != nil {
+		http.Error(w, "erreur interne", http.StatusInternalServerError)
+		return
+	}
+	current := r.FormValue("current")
+	next := r.FormValue("password")
+	confirm := r.FormValue("confirm")
+	if !auth.CheckPassword(u.PasswordHash, current) {
+		s.redirect(w, r, "/account", "", "mot de passe actuel incorrect")
+		return
+	}
+	if len(next) < 8 {
+		s.redirect(w, r, "/account", "", "le nouveau mot de passe doit contenir au moins 8 caractères")
+		return
+	}
+	if next != confirm {
+		s.redirect(w, r, "/account", "", "la confirmation ne correspond pas")
+		return
+	}
+	hash, err := auth.HashPassword(next)
+	if err != nil {
+		http.Error(w, "erreur interne", http.StatusInternalServerError)
+		return
+	}
+	u.PasswordHash = hash
+	if err := s.store.UpdateUser(r.Context(), u); err != nil {
+		s.redirect(w, r, "/account", "", err.Error())
+		return
+	}
+	_ = s.store.AppendAudit(r.Context(), id.Username, "auth.password", "")
+	s.redirect(w, r, "/account", "mot de passe modifié", "")
 }
 
 func (s *Server) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
@@ -433,6 +509,21 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	conflicts, err := s.store.ListAuditByAction(r.Context(), "replication.conflict", 10)
+	if err != nil {
+		http.Error(w, "erreur interne", http.StatusInternalServerError)
+		return
+	}
+	peerStatus, err := s.store.ListPeers(r.Context())
+	if err != nil {
+		http.Error(w, "erreur interne", http.StatusInternalServerError)
+		return
+	}
+	replStatus, err := s.store.ListReplication(r.Context(), 20)
+	if err != nil {
+		http.Error(w, "erreur interne", http.StatusInternalServerError)
+		return
+	}
 	running := false
 	for _, job := range jobs {
 		if job.Status == "queued" || job.Status == "running" {
@@ -451,9 +542,12 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		"Refresh":     running,
 		"Groups":      groups,
 		"Peers":       s.cfg.Peers,
+		"PeerStatus":  peerStatus,
+		"Replication": replStatus,
 		"Config":      s.cfg.RedactedCopy(),
 		"NotifyAdmin": s.cfg.Antivirus.NotifyAdmin,
 		"Detections":  detections,
+		"Conflicts":   conflicts,
 	})
 }
 
@@ -631,7 +725,17 @@ func (s *Server) requireRepo(w http.ResponseWriter, r *http.Request, need string
 		return nil, "", false
 	}
 	if !authz.Allows(role, need) {
-		if identityFrom(r) == nil && !wantsJSON(r) && need != "" {
+		if identityFrom(r) == nil && need != "" {
+			// Les clients de paquets et l'API attendent 401, pas la page de connexion.
+			if wantsJSON(r) || strings.HasPrefix(r.URL.Path, "/r/") {
+				w.Header().Set("WWW-Authenticate", `Basic realm="RepoZ"`)
+				if wantsJSON(r) {
+					writeErr(w, http.StatusUnauthorized, "authentification requise")
+				} else {
+					http.Error(w, "authentification requise", http.StatusUnauthorized)
+				}
+				return nil, "", false
+			}
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return nil, "", false
 		}

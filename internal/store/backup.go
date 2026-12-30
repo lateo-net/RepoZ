@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -85,6 +86,7 @@ type BackupScan struct {
 	Summary    string    `json:"summary"`
 	Detail     string    `json:"detail"`
 	ScannedAt  time.Time `json:"scanned_at"`
+	Path       string    `json:"path,omitempty"`
 }
 
 // ExportBackup lit les métadonnées nécessaires à une restauration.
@@ -145,13 +147,26 @@ func (s *SQLStore) ExportBackup(ctx context.Context) (*Backup, error) {
 			return nil, err
 		}
 		for _, sc := range scans {
-			if sc.ArtifactID != nil {
-				continue
-			}
 			out.Scans = append(out.Scans, BackupScan{
 				Repository: rp.Name, Scanner: sc.Scanner, Status: sc.Status,
 				Summary: sc.Summary, Detail: sc.Detail, ScannedAt: sc.ScannedAt,
 			})
+		}
+		artScans, err := s.LatestArtifactScans(ctx, rp.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, sc := range artScans {
+			item := BackupScan{
+				Repository: rp.Name, Scanner: sc.Scanner, Status: sc.Status,
+				Summary: sc.Summary, Detail: sc.Detail, ScannedAt: sc.ScannedAt,
+			}
+			if sc.ArtifactID != nil {
+				if art, err := s.scanArtifact(s.queryRow(ctx, `SELECT `+artifactCols+` FROM artifacts WHERE id = ?`, *sc.ArtifactID)); err == nil {
+					item.Path = art.RelPath()
+				}
+			}
+			out.Scans = append(out.Scans, item)
 		}
 	}
 	tokens, err := s.listAllTokens(ctx)
@@ -459,14 +474,34 @@ func (s *SQLStore) ImportBackup(ctx context.Context, backup *Backup) error {
 		if err != nil {
 			continue
 		}
-		if err := s.SaveScan(ctx, &ScanResult{
+		row := &ScanResult{
 			RepositoryID: rp.ID, Scanner: sc.Scanner, Status: sc.Status,
 			Summary: sc.Summary, Detail: sc.Detail, ScannedAt: sc.ScannedAt,
-		}); err != nil {
+		}
+		if sc.Path != "" {
+			dir, filename, splitErr := splitBackupPath(sc.Path)
+			if splitErr == nil {
+				if art, err := s.GetArtifact(ctx, rp.ID, dir, filename); err == nil {
+					row.ArtifactID = &art.ID
+				}
+			}
+		}
+		if err := s.SaveScan(ctx, row); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func splitBackupPath(rel string) (string, string, error) {
+	rel = strings.Trim(rel, "/")
+	if rel == "" || strings.Contains(rel, "..") {
+		return "", "", fmt.Errorf("chemin invalide")
+	}
+	if i := strings.LastIndex(rel, "/"); i >= 0 {
+		return rel[:i], rel[i+1:], nil
+	}
+	return "", rel, nil
 }
 
 func (s *SQLStore) ensureGroup(ctx context.Context, name, source string) error {

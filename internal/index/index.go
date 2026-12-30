@@ -18,7 +18,9 @@ func IsGenerated(repoType, rel string) bool {
 	case "rpm":
 		return strings.HasPrefix(rel, "repodata/")
 	case "conda":
-		return rel == "repodata.json" || strings.HasSuffix(rel, "/repodata.json")
+		return rel == "repodata.json" || strings.HasSuffix(rel, "/repodata.json") ||
+			rel == "current_repodata.json" || strings.HasSuffix(rel, "/current_repodata.json") ||
+			rel == "channeldata.json"
 	default:
 		return false
 	}
@@ -42,7 +44,7 @@ func Build(repoType string, arts []store.Artifact) (map[string][]byte, error) {
 	case "pip":
 		return BuildPip(arts), nil
 	case "deb":
-		return BuildDeb(arts, time.Time{}), nil
+		return BuildDeb(arts, time.Time{}, nil), nil
 	default:
 		return nil, fmt.Errorf("pas d'index généré pour le type %s", repoType)
 	}

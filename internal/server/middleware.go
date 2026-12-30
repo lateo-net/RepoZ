@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -53,6 +54,17 @@ func (w *statusWriter) WriteHeader(code int) {
 // authenticate charge l'identité : jeton Bearer, cookie de session, puis en-têtes SSO.
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Cet en-tête est réservé aux transferts internes entre instances.
+		if !strings.HasPrefix(r.URL.Path, "/internal/") {
+			r.Header.Del("X-RepoZ-Forwarded")
+		}
+		switch r.URL.Path {
+		case "/admin/vulns/import":
+			r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
+		case "/admin/trivy/cache":
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<30)
+		}
+		virtualS3 := s.s3VirtualBucket(r) != "" && !strings.HasPrefix(r.URL.Path, "/s3")
 		id, err := s.identityFromBearer(r)
 		if err != nil {
 			writeErr(w, http.StatusUnauthorized, "jeton invalide")
@@ -66,7 +78,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if id == nil && strings.HasPrefix(r.URL.Path, "/s3") && s3.Signed(r) {
+		if id == nil && (strings.HasPrefix(r.URL.Path, "/s3") || virtualS3) && s3.Signed(r) {
 			id, err = s.identityFromS3(r)
 			if err != nil {
 				s3AuthError(w, err)
@@ -76,19 +88,24 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		if id == nil {
 			id = s.identityFromCookie(r)
 		}
-		if id == nil {
-			id, err = s.identityFromHeaders(r)
-			if err != nil {
-				s.logger.Warn("provisionnement SSO", "error", err)
+		// Les en-têtes SSO sont relus même si un cookie existe, pour appliquer un changement de groupes.
+		if s.headersTrusted(r) {
+			hid, herr := s.identityFromHeaders(r)
+			if herr != nil {
+				s.logger.Warn("provisionnement SSO", "error", herr)
 			}
-			if id != nil {
-				if err := s.setSession(w, id); err != nil {
+			if hid != nil {
+				id = hid
+				if err := s.setSession(w, r, id); err != nil {
 					s.logger.Error("session SSO", "error", err)
 				}
 			}
 		}
 		if id != nil {
 			r = r.WithContext(withIdentity(r.Context(), id))
+		}
+		if virtualS3 {
+			r = s.rewriteS3Request(r)
 		}
 
 		if needsCSRF(r) && !s.validCSRF(r) {
@@ -108,10 +125,16 @@ func needsCSRF(r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
-	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || strings.HasPrefix(r.Header.Get("Authorization"), "Basic ") || strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+	authzHeader := r.Header.Get("Authorization")
+	id := identityFrom(r)
+	// Le CSRF ne saute que si cette méthode a réellement authentifié la requête.
+	if id != nil && (strings.HasPrefix(authzHeader, "Bearer ") || strings.HasPrefix(authzHeader, "Basic ")) {
 		return false
 	}
-	if strings.HasPrefix(r.URL.Path, "/s3") {
+	if strings.HasPrefix(r.URL.Path, "/s3") && strings.HasPrefix(authzHeader, "AWS4-HMAC-SHA256 ") && id != nil {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/s3") && r.URL.Query().Get("X-Amz-Algorithm") == "AWS4-HMAC-SHA256" && id != nil {
 		return false
 	}
 	if strings.HasPrefix(r.URL.Path, "/internal/") {
@@ -161,7 +184,45 @@ func (s *Server) identityFromCookie(r *http.Request) *auth.Identity {
 	if err != nil {
 		return nil
 	}
+	// Le cookie est signé, mais le compte et ses droits sont relus en base.
+	u, err := s.store.GetUserByID(r.Context(), id.UserID)
+	if err != nil || u.Username != id.Username {
+		return nil
+	}
+	groups, err := s.store.UserGroupNames(r.Context(), u.ID)
+	if err != nil {
+		return nil
+	}
+	id.Username = u.Username
+	id.DisplayName = u.DisplayName
+	id.IsAdmin = u.IsAdmin
+	id.Groups = groups
+	id.Source = u.Source
 	return id
+}
+
+// headersTrusted n'accepte les en-têtes SSO que depuis la boucle locale ou un proxy déclaré.
+func (s *Server) headersTrusted(r *http.Request) bool {
+	if !s.cfg.Auth.TrustHeaders {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if len(s.cfg.Auth.TrustedProxies) == 0 {
+		return ip != nil && ip.IsLoopback()
+	}
+	for _, proxy := range s.cfg.Auth.TrustedProxies {
+		if proxy == host {
+			return true
+		}
+		if _, cidr, err := net.ParseCIDR(proxy); err == nil && ip != nil && cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) identityFromBearer(r *http.Request) (*auth.Identity, error) {
@@ -256,7 +317,7 @@ func (s *Server) identityFromS3(r *http.Request) (*auth.Identity, error) {
 
 // identityFromHeaders provisionne (ou retrouve) un utilisateur à partir des en-têtes du reverse proxy.
 func (s *Server) identityFromHeaders(r *http.Request) (*auth.Identity, error) {
-	if !s.cfg.Auth.TrustHeaders {
+	if !s.headersTrusted(r) {
 		return nil, nil
 	}
 	username := strings.TrimSpace(r.Header.Get(s.cfg.Auth.HeaderUser))
@@ -279,7 +340,7 @@ func (s *Server) identityFromHeaders(r *http.Request) (*auth.Identity, error) {
 	}
 
 	isAdmin := auth.InGroups(groups, s.cfg.Auth.ADAdminGroups)
-	allowed := isAdmin || len(s.cfg.Auth.ADUserGroups) == 0 || auth.InGroups(groups, s.cfg.Auth.ADUserGroups)
+	allowed := isAdmin || auth.InGroups(groups, s.cfg.Auth.ADUserGroups)
 	if !allowed {
 		return nil, nil
 	}
@@ -325,7 +386,7 @@ func userIdentity(u *store.User, groups []string, viaToken bool, repoID *int64) 
 	}
 }
 
-func (s *Server) setSession(w http.ResponseWriter, id *auth.Identity) error {
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, id *auth.Identity) error {
 	if id.CSRF == "" {
 		csrf, err := auth.NewCSRF()
 		if err != nil {
@@ -343,23 +404,66 @@ func (s *Server) setSession(w http.ResponseWriter, id *auth.Identity) error {
 		Value:    val,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r, s),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(s.sessions.TTL().Seconds()),
 	})
 	return nil
 }
 
-func (s *Server) clearSession(w http.ResponseWriter) {
+func (s *Server) clearSession(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.CookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r, s),
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
 }
 
-func (s *Server) issueLoginCSRF(w http.ResponseWriter) (string, error) {
+func loginKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) loginBlocked(r *http.Request) bool {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	att := s.logins[loginKey(r)]
+	return att.fails >= 5 && time.Now().Before(att.until)
+}
+
+func (s *Server) loginFailed(r *http.Request) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	key := loginKey(r)
+	att := s.logins[key]
+	att.fails++
+	if att.fails >= 5 {
+		att.until = time.Now().Add(15 * time.Minute)
+	}
+	s.logins[key] = att
+}
+
+func (s *Server) loginSucceeded(r *http.Request) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	delete(s.logins, loginKey(r))
+}
+
+func requestIsHTTPS(r *http.Request, s *Server) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return s.cfg.Auth.TrustHeaders && s.headersTrusted(r) && r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+func (s *Server) issueLoginCSRF(w http.ResponseWriter, r *http.Request) (string, error) {
 	tok, err := auth.NewCSRF()
 	if err != nil {
 		return "", err
@@ -369,6 +473,7 @@ func (s *Server) issueLoginCSRF(w http.ResponseWriter) (string, error) {
 		Value:    tok,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r, s),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   3600,
 	})

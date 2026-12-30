@@ -31,6 +31,9 @@ type Config struct {
 		ADAdminGroups []string `json:"ad_admin_groups"`
 		ADUserGroups  []string `json:"ad_user_groups"`
 		AutoProvision bool     `json:"auto_provision"`
+		// TrustedProxies liste les adresses ou CIDR autorisés à injecter les en-têtes SSO.
+		// Vide : seule la boucle locale est acceptée.
+		TrustedProxies []string `json:"trusted_proxies"`
 	} `json:"auth"`
 
 	Bootstrap struct {
@@ -86,12 +89,20 @@ type Config struct {
 		Binary string `json:"binary"`
 	} `json:"trivy"`
 
+	// Signing signe les index Debian lorsque gpg_key et gpg_home sont renseignés.
+	Signing struct {
+		GPGHome string `json:"gpg_home"`
+		GPGKey  string `json:"gpg_key"`
+	} `json:"signing"`
+
 	// S3 est la clé Signature v4 de l'API minimale. L'utilisateur associé porte les droits.
 	S3 struct {
 		AccessKey string `json:"access_key"`
 		SecretKey string `json:"secret_key"`
 		Region    string `json:"region"`
 		User      string `json:"user"`
+		// VirtualHost, s'il est renseigné, accepte bucket.<virtual_host> en plus du mode chemin.
+		VirtualHost string `json:"virtual_host"`
 	} `json:"s3"`
 }
 
@@ -321,6 +332,36 @@ func (c *Config) ReplicationInterval() (time.Duration, error) {
 		return 15 * time.Minute, nil
 	default:
 		return time.ParseDuration(c.Replication.Interval)
+	}
+}
+
+// TypeForPath retourne le type de spécialisation d'un fichier.
+// Un dépôt typé garde son type. Un dépôt RAW suit l'extension quand elle est reconnue.
+func TypeForPath(repoType, rel string) string {
+	if repoType != "" && repoType != "raw" {
+		return repoType
+	}
+	lower := strings.ToLower(rel)
+	switch {
+	case strings.HasSuffix(lower, ".rpm"):
+		return "rpm"
+	case strings.HasSuffix(lower, ".deb"):
+		return "deb"
+	case strings.HasSuffix(lower, ".whl"):
+		return "pip"
+	case strings.HasSuffix(lower, ".crate"):
+		return "cargo"
+	case strings.HasSuffix(lower, ".nupkg"):
+		return "nuget"
+	case strings.HasSuffix(lower, ".conda") || strings.HasSuffix(lower, ".tar.bz2"):
+		return "conda"
+	case strings.HasSuffix(lower, ".tgz"):
+		return "npm"
+	default:
+		if repoType == "" {
+			return "raw"
+		}
+		return repoType
 	}
 }
 

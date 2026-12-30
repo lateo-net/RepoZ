@@ -14,6 +14,7 @@
     "header_groups": "X-Remote-Groups",
     "ad_admin_groups": ["repoz-admins"],
     "ad_user_groups": ["repoz-users"],
+    "trusted_proxies": [],
     "auto_provision": true
   },
   "bootstrap": {
@@ -48,10 +49,15 @@
   "trivy": {
     "binary": ""
   },
+  "signing": {
+    "gpg_home": "",
+    "gpg_key": ""
+  },
   "s3": {
     "access_key": "",
     "secret_key": "",
     "region": "us-east-1",
-    "user": "admin"
+    "user": "admin",
+    "virtual_host": ""
   }
 }

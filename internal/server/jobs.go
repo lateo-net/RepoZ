@@ -145,6 +145,8 @@ func (s *Server) handleAdminScan(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return "", "", err
 		}
+		s.forwardScanned(ctx, report.Found)
+		s.retryPendingTransfers(ctx)
 		msg := fmt.Sprintf("rescan terminé : %d ajoutés, %d mis à jour, %d retirés", report.Added, report.Updated, report.Removed)
 		_ = s.store.AppendAudit(context.Background(), actor, "fs.scan", msg)
 		return msg, "", nil
@@ -371,12 +373,14 @@ func (s *Server) runTrivyJob(ctx context.Context, actor, repoName string, progre
 		}
 		note := rp.Name + " : " + summary
 		if cacheReady {
-			tStatus, tSum, tDetail, tErr := vuln.RunTrivy(ctx, s.cfg.Trivy.Binary, s.cfg.TrivyCachePath(), filepath.Join(s.cfg.DataPath(), rp.Name))
+			tStatus, tSum, tDetail, findings, tErr := vuln.RunTrivyFindings(ctx, s.cfg.Trivy.Binary, s.cfg.TrivyCachePath(), filepath.Join(s.cfg.DataPath(), rp.Name))
 			if tErr != nil {
 				note += " — Trivy non exécuté : " + tErr.Error()
 			} else if err := s.store.SaveScan(ctx, &store.ScanResult{
 				RepositoryID: rp.ID, Scanner: "trivy", Status: tStatus, Summary: tSum, Detail: tDetail,
 			}); err != nil {
+				return "", "", err
+			} else if err := s.saveArtifactTrivy(ctx, rp, findings); err != nil {
 				return "", "", err
 			} else {
 				note += " — Trivy : " + tSum
@@ -558,7 +562,14 @@ func (s *Server) writeImportedConfig(incoming *config.Config) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return os.WriteFile(s.configPath, raw, 0640)
+	if err := os.WriteFile(s.configPath, raw, 0640); err != nil {
+		fallback := filepath.Join(s.cfg.DataDir, "config.imported.json")
+		if err2 := os.WriteFile(fallback, raw, 0640); err2 != nil {
+			return err
+		}
+		s.logger.Warn("configuration importée écrite dans le répertoire de données", "path", fallback, "error", err)
+	}
+	return nil
 }
 
 // SetConfigPath indique le fichier de configuration à réécrire lors d'un import.

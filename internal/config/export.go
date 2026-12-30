@@ -24,6 +24,7 @@ func (c *Config) RedactedCopy() *Config {
 	cp.Bootstrap.Password = maskSecret(cp.Bootstrap.Password)
 	cp.Internal.SharedSecret = maskSecret(cp.Internal.SharedSecret)
 	cp.S3.SecretKey = maskSecret(cp.S3.SecretKey)
+	cp.S3.AccessKey = maskSecret(cp.S3.AccessKey)
 	cp.DB.DSN = redactDSN(cp.DB.DSN)
 	return &cp
 }
@@ -51,6 +52,9 @@ func (c *Config) MergeImportedSecrets(current *Config) {
 	}
 	if keepSecret(c.S3.SecretKey) {
 		c.S3.SecretKey = current.S3.SecretKey
+	}
+	if keepSecret(c.S3.AccessKey) {
+		c.S3.AccessKey = current.S3.AccessKey
 	}
 	if c.DB.DSN == "" || strings.Contains(c.DB.DSN, redacted) || strings.Contains(c.DB.DSN, url.QueryEscape(redacted)) {
 		c.DB.DSN = current.DB.DSN

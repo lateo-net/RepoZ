@@ -368,15 +368,11 @@ Cette approche garantit que le filesystem reste la source de vérité pour les b
 - Plugins non prévus en v1 (simplicité air-gap).
 - Couche DB abstraite → facile d’ajouter d’autres backends plus tard.
 
-## 15. Prochaines étapes immédiates
+## 15. État d’implémentation
 
-1. Valider ce document d’architecture (ajustements éventuels).
-2. Créer le squelette Go (`cmd/repoz`, `internal/`, `web/templates`).
-3. Implémenter configuration (parsing JSON + groupes AD) + serveur HTTP de base + logging.
-4. Abstraction base de données + schéma SQLite (puis PostgreSQL).
-5. Authentification (headers + local + mapping groupes AD) + middleware d’autorisation.
-6. Premier dépôt RAW (upload/download/list) + UI minimale.
-7. (Plus tard) endpoints internes et réplication basique.
+Le socle décrit ci-dessus est en place : configuration JSON, SQLite ou PostgreSQL, authentification locale et SSO par en-têtes, ACL, dépôts, index de paquets, analyses locales, maintenance et fédération HTTPS.
+
+Les tâches restantes et les améliorations sont listées dans `docs/TODO.md`. La découverte mDNS reste une amélioration optionnelle.
 
 ---
 

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -262,7 +263,7 @@ func (s *Server) s3ListObjects(w http.ResponseWriter, r *http.Request, name stri
 			break
 		}
 		contents = append(contents, object{
-			Key: key, LastModified: s3Time(a.UploadedAt), ETag: `"` + a.SHA256 + `"`,
+			Key: key, LastModified: s3Time(a.UploadedAt), ETag: `"` + s.artifactETag(&a) + `"`,
 			Size: a.Size, StorageClass: "STANDARD",
 		})
 		last = key
@@ -310,6 +311,13 @@ func (s *Server) s3GetObject(w http.ResponseWriter, r *http.Request, name, key s
 	}
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
+			if s.proxyFromPeer(w, r, rp.Name, key) {
+				return
+			}
+			if loc := s.peerLocation(r.Context(), rp.Name, key); loc != "" {
+				http.Redirect(w, r, loc, http.StatusFound)
+				return
+			}
 			s3Fail(w, http.StatusNotFound, "NoSuchKey", "objet introuvable")
 			return
 		}
@@ -318,13 +326,73 @@ func (s *Server) s3GetObject(w http.ResponseWriter, r *http.Request, name, key s
 	}
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.FormatInt(art.Size, 10))
-	w.Header().Set("ETag", `"`+art.SHA256+`"`)
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("ETag", `"`+s.artifactETag(art)+`"`)
 	w.Header().Set("Last-Modified", art.UploadedAt.UTC().Format(http.TimeFormat))
+	start, end, partial, ok := parseByteRange(r.Header.Get("Range"), art.Size)
+	if !ok {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", art.Size))
+		s3Fail(w, http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "plage invalide")
+		return
+	}
+	if partial {
+		if _, err := rc.(io.Seeker).Seek(start, io.SeekStart); err != nil {
+			s3Fail(w, http.StatusInternalServerError, "InternalError", "erreur interne")
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, art.Size))
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		w.WriteHeader(http.StatusPartialContent)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = io.CopyN(w, rc, end-start+1)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(art.Size, 10))
 	if r.Method == http.MethodHead {
 		return
 	}
 	_, _ = io.Copy(w, rc)
+}
+
+func parseByteRange(h string, size int64) (start, end int64, partial, ok bool) {
+	if h == "" {
+		return 0, size - 1, false, true
+	}
+	if !strings.HasPrefix(h, "bytes=") || strings.Contains(h, ",") {
+		return 0, 0, false, false
+	}
+	spec := strings.TrimPrefix(h, "bytes=")
+	left, right, cut := strings.Cut(spec, "-")
+	if !cut {
+		return 0, 0, false, false
+	}
+	if left == "" {
+		n, err := strconv.ParseInt(right, 10, 64)
+		if err != nil || n <= 0 {
+			return 0, 0, false, false
+		}
+		if n > size {
+			n = size
+		}
+		return size - n, size - 1, true, size > 0
+	}
+	start, err := strconv.ParseInt(left, 10, 64)
+	if err != nil || start < 0 || start >= size {
+		return 0, 0, false, false
+	}
+	end = size - 1
+	if right != "" {
+		end, err = strconv.ParseInt(right, 10, 64)
+		if err != nil || end < start {
+			return 0, 0, false, false
+		}
+		if end >= size {
+			end = size - 1
+		}
+	}
+	return start, end, true, true
 }
 
 func (s *Server) s3PutObject(w http.ResponseWriter, r *http.Request, name, key string) {
@@ -336,13 +404,18 @@ func (s *Server) s3PutObject(w http.ResponseWriter, r *http.Request, name, key s
 		s3Fail(w, http.StatusBadRequest, "InvalidArgument", err.Error())
 		return
 	}
-	art, _, err := s.upload(r, *rp, key, actorName(identityFrom(r)), r.Body)
+	art, forwarded, err := s.upload(r, *rp, key, actorName(identityFrom(r)), r.Body)
 	if err != nil {
 		s3Fail(w, http.StatusBadRequest, "InvalidRequest", err.Error())
 		return
 	}
-	if art != nil && art.SHA256 != "" {
-		w.Header().Set("ETag", `"`+art.SHA256+`"`)
+	if forwarded != "" {
+		_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "artifact.forward", name+"/"+key+" -> "+forwarded)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if art != nil {
+		w.Header().Set("ETag", `"`+s.artifactETag(art)+`"`)
 	}
 	_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "artifact.upload", name+"/"+key)
 	w.WriteHeader(http.StatusOK)
@@ -373,16 +446,27 @@ func (s *Server) s3CopyObject(w http.ResponseWriter, r *http.Request, name, key 
 		return
 	}
 	defer rc.Close()
-	art, _, err := s.upload(r, *dst, key, actorName(identityFrom(r)), rc)
+	art, forwarded, err := s.upload(r, *dst, key, actorName(identityFrom(r)), rc)
 	if err != nil {
 		s3Fail(w, http.StatusBadRequest, "InvalidRequest", err.Error())
 		return
+	}
+	etag := ""
+	modified := time.Now().UTC()
+	if art != nil {
+		etag = s.artifactETag(art)
+		if !art.UploadedAt.IsZero() {
+			modified = art.UploadedAt
+		}
+	}
+	if forwarded != "" {
+		_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "artifact.forward", name+"/"+key+" -> "+forwarded)
 	}
 	writeS3XML(w, http.StatusOK, struct {
 		XMLName      xml.Name `xml:"CopyObjectResult"`
 		LastModified string   `xml:"LastModified"`
 		ETag         string   `xml:"ETag"`
-	}{LastModified: s3Time(art.UploadedAt), ETag: `"` + art.SHA256 + `"`})
+	}{LastModified: s3Time(modified), ETag: `"` + etag + `"`})
 }
 
 func (s *Server) s3DeleteObject(w http.ResponseWriter, r *http.Request, name, key string) {

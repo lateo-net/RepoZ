@@ -9,8 +9,8 @@ import (
 	"github.com/repoz/repoz/internal/store"
 )
 
-// Types de dépôts supportés. Les formats hors RAW stockent les fichiers
-// de la même façon ; la génération d'index spécialisée viendra ensuite.
+// Types de dépôts supportés. Les fichiers sont stockés comme en RAW ;
+// les index pip, Debian, conda et RPM sont générés à part.
 var KnownTypes = []string{"raw", "rpm", "deb", "conda", "pip", "cargo", "npm", "nuget", "s3"}
 
 // Handler décrit le comportement d'un type de dépôt.
@@ -27,8 +27,7 @@ type Registry struct {
 	fallback Handler
 }
 
-// NewRegistry enregistre les handlers connus. Tous les types utilisent
-// pour l'instant le stockage brut (RAW), conformément à la v1.
+// NewRegistry enregistre les handlers connus. Tous les types utilisent le stockage brut.
 func NewRegistry(fs *storage.FS, st store.Store) *Registry {
 	raw := NewRaw(fs, st)
 	r := &Registry{

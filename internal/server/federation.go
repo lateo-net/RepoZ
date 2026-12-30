@@ -25,16 +25,20 @@ import (
 
 func (s *Server) internalOK(w http.ResponseWriter, r *http.Request) bool {
 	secret := s.cfg.Internal.SharedSecret
-	if secret == "" {
-		writeErr(w, http.StatusForbidden, "secret interne non configuré")
-		return false
+	if secret != "" {
+		got := r.Header.Get(peer.HeaderSecret)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
+			writeErr(w, http.StatusUnauthorized, "secret interne refusé")
+			return false
+		}
+		return true
 	}
-	got := r.Header.Get(peer.HeaderSecret)
-	if subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
-		writeErr(w, http.StatusUnauthorized, "secret interne refusé")
-		return false
+	// Sans secret, la CA et HTTPS suffisent, comme le prévoit l'architecture.
+	if requestIsHTTPS(r, s) {
+		return true
 	}
-	return true
+	writeErr(w, http.StatusForbidden, "les appels internes exigent HTTPS ou un secret partagé")
+	return false
 }
 
 func (s *Server) handleInternalStatus(w http.ResponseWriter, r *http.Request) {
@@ -181,6 +185,12 @@ func (s *Server) handleInternalNotify(w http.ResponseWriter, r *http.Request) {
 		if base := s.peerURL(notice.Instance); base != "" {
 			go s.pullNotified(notice.Instance, base, notice)
 		}
+	} else if rp, err := s.store.GetRepositoryByName(r.Context(), notice.Repo); err == nil && index.Supported(rp.Type) {
+		go func() {
+			if err := s.writeIndex(context.Background(), *rp, "peer"); err != nil {
+				s.logger.Warn("index après notification", "repo", notice.Repo, "error", err)
+			}
+		}()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -225,7 +235,10 @@ func (s *Server) storeLocal(ctx context.Context, rp store.Repository, rel, uploa
 			return nil, fmt.Errorf("fichier rejeté par l'antivirus: %s", res.Threat)
 		}
 	}
-	if index.Supported(rp.Type) && rp.Type != "rpm" && !index.IsGenerated(rp.Type, rel) {
+	if err := s.cacheDigests(ctx, rp, art); err != nil {
+		s.logger.Warn("empreintes dérivées", "repo", rp.Name, "path", art.RelPath(), "error", err)
+	}
+	if index.Supported(rp.Type) && !index.IsGenerated(rp.Type, rel) {
 		if err := s.writeIndex(ctx, rp, uploader); err != nil {
 			s.logger.Warn("génération d'index", "repo", rp.Name, "error", err)
 		}
@@ -236,7 +249,9 @@ func (s *Server) storeLocal(ctx context.Context, rp store.Repository, rel, uploa
 // upload stocke localement, ou transfère vers une instance spécialisée.
 // Le second retour est le nom du pair destinataire quand le fichier n'est pas gardé ici.
 func (s *Server) upload(r *http.Request, rp store.Repository, rel, uploader string, body io.Reader) (*store.Artifact, string, error) {
-	if r.Header.Get(peer.HeaderForwarded) == "" && !s.cfg.HandlesType(rp.Type) {
+	kind := config.TypeForPath(rp.Type, rel)
+	pending := false
+	if r.Header.Get(peer.HeaderForwarded) == "" && !s.cfg.HandlesType(kind) {
 		tmp, err := os.CreateTemp("", "repoz-fwd-*")
 		if err != nil {
 			return nil, "", err
@@ -248,7 +263,7 @@ func (s *Server) upload(r *http.Request, rp store.Repository, rel, uploader stri
 		if _, err := io.Copy(tmp, body); err != nil {
 			return nil, "", err
 		}
-		name, err := s.forwardUpload(r.Context(), rp, rel, tmp)
+		name, err := s.forwardUpload(r.Context(), rp, kind, rel, tmp)
 		if err == nil {
 			dir, file, splitErr := storage.SplitPath(rel)
 			if splitErr != nil {
@@ -264,18 +279,22 @@ func (s *Server) upload(r *http.Request, rp store.Repository, rel, uploader stri
 			return nil, "", err
 		}
 		body = tmp
+		pending = true
 	}
 	art, err := s.storeLocal(r.Context(), rp, rel, uploader, body)
 	if err == nil {
+		if pending {
+			s.markPendingTransfer(r.Context(), art, kind)
+		}
 		s.notifyPeers(rp.Name, art.RelPath(), "upload")
 	}
 	return art, "", err
 }
 
-func (s *Server) forwardUpload(ctx context.Context, rp store.Repository, rel string, body io.ReadSeeker) (string, error) {
-	targets := s.cfg.PeersFor(rp.Type)
+func (s *Server) forwardUpload(ctx context.Context, rp store.Repository, kind, rel string, body io.ReadSeeker) (string, error) {
+	targets := s.cfg.PeersFor(kind)
 	if len(targets) == 0 {
-		return "", fmt.Errorf("aucun pair compétent pour le type %s", rp.Type)
+		return "", fmt.Errorf("aucun pair compétent pour le type %s", kind)
 	}
 	var last error
 	for _, target := range targets {
@@ -296,14 +315,25 @@ func (s *Server) forwardUpload(ctx context.Context, rp store.Repository, rel str
 }
 
 func (s *Server) removeArtifact(r *http.Request, rp store.Repository, rel string) error {
-	if r.Header.Get(peer.HeaderForwarded) == "" && !s.cfg.HandlesType(rp.Type) {
-		targets := s.cfg.PeersFor(rp.Type)
+	kind := config.TypeForPath(rp.Type, rel)
+	if r.Header.Get(peer.HeaderForwarded) == "" && !s.cfg.HandlesType(kind) {
+		targets := s.cfg.PeersFor(kind)
 		var last error
 		for _, target := range targets {
 			if err := s.peers.DeleteArtifact(r.Context(), target.URL, rp.Name, rel); err != nil {
 				last = err
 				continue
 			}
+			// Une copie locale issue d'un repli doit disparaître avec celle du pair.
+			if err := s.repos.Get(rp.Type).Delete(r.Context(), rp, rel); err != nil && !errors.Is(err, repo.ErrNotFound) {
+				return err
+			}
+			if index.Supported(rp.Type) && !index.IsGenerated(rp.Type, rel) {
+				if err := s.writeIndex(r.Context(), rp, actorName(identityFrom(r))); err != nil {
+					s.logger.Warn("génération d'index", "repo", rp.Name, "error", err)
+				}
+			}
+			s.notifyPeers(rp.Name, rel, "delete")
 			return nil
 		}
 		if len(targets) > 0 && !s.cfg.FallbackLocal() {
@@ -316,7 +346,7 @@ func (s *Server) removeArtifact(r *http.Request, rp store.Repository, rel string
 	if err := s.repos.Get(rp.Type).Delete(r.Context(), rp, rel); err != nil {
 		return err
 	}
-	if index.Supported(rp.Type) && rp.Type != "rpm" && !index.IsGenerated(rp.Type, rel) {
+	if index.Supported(rp.Type) && !index.IsGenerated(rp.Type, rel) {
 		if err := s.writeIndex(r.Context(), rp, actorName(identityFrom(r))); err != nil {
 			s.logger.Warn("génération d'index", "repo", rp.Name, "error", err)
 		}
@@ -340,11 +370,22 @@ func (s *Server) writeIndex(ctx context.Context, rp store.Repository, actor stri
 	if err != nil {
 		return err
 	}
+	arts = s.withRemoteArtifacts(ctx, rp, arts)
 	var files map[string][]byte
 	if rp.Type == "conda" {
 		files, err = index.BuildConda(arts, func(rel string) (io.ReadCloser, error) {
 			return s.files.Open(rp.Name, rel)
 		})
+	} else if rp.Type == "deb" {
+		files = index.BuildDeb(arts, time.Time{}, func(rel string) (io.ReadCloser, error) {
+			return s.files.Open(rp.Name, rel)
+		})
+		if err := index.EnsureGPGHome(s.cfg.Signing.GPGHome); err != nil {
+			return err
+		}
+		if err := index.SignDeb(files, s.cfg.Signing.GPGHome, s.cfg.Signing.GPGKey); err != nil {
+			s.logger.Warn("signature Debian", "repo", rp.Name, "error", err)
+		}
 	} else {
 		files, err = index.Build(rp.Type, arts)
 	}
@@ -365,6 +406,37 @@ func (s *Server) writeIndex(ctx context.Context, rp store.Repository, actor stri
 		}
 	}
 	return nil
+}
+
+// withRemoteArtifacts ajoute les fichiers annoncés par les pairs et absents ici,
+// pour que les index pip, Debian et conda présentent le catalogue fédéré.
+func (s *Server) withRemoteArtifacts(ctx context.Context, rp store.Repository, arts []store.Artifact) []store.Artifact {
+	seen := map[string]struct{}{}
+	for _, a := range arts {
+		seen[a.RelPath()] = struct{}{}
+	}
+	for _, item := range s.remoteCatalog(ctx) {
+		if item.Item.Repo != rp.Name || index.IsGenerated(rp.Type, item.Item.Path) {
+			continue
+		}
+		if _, ok := seen[item.Item.Path]; ok {
+			continue
+		}
+		dir, file, err := storage.SplitPath(item.Item.Path)
+		if err != nil {
+			continue
+		}
+		arts = append(arts, store.Artifact{
+			RepositoryID: rp.ID,
+			Path:         dir,
+			Filename:     file,
+			Size:         item.Item.Size,
+			SHA256:       item.Item.SHA256,
+			UploadedAt:   item.Item.UploadedAt,
+		})
+		seen[item.Item.Path] = struct{}{}
+	}
+	return arts
 }
 
 func (s *Server) peerLocation(ctx context.Context, repoName, rel string) string {
@@ -391,7 +463,7 @@ func (s *Server) remoteItem(ctx context.Context, repoName, rel string) (peer.Rem
 // pullMissing rapatrie un artefact absent lorsque la réplication est active.
 // Le second retour indique que le fichier est ensuite présent localement.
 func (s *Server) pullMissing(ctx context.Context, repoName, rel string) bool {
-	if !s.cfg.Replication.Enabled || !s.cfg.ReplicatesRepo(repoName) || s.cfg.Internal.SharedSecret == "" {
+	if !s.cfg.Replication.Enabled || !s.cfg.ReplicatesRepo(repoName) {
 		return false
 	}
 	item, ok := s.remoteItem(ctx, repoName, rel)
@@ -432,7 +504,7 @@ func (s *Server) peerURL(instance string) string {
 
 // notifyPeers prévient les autres instances sans retarder la réponse au client.
 func (s *Server) notifyPeers(repoName, rel, action string) {
-	if len(s.cfg.Peers) == 0 || s.cfg.Internal.SharedSecret == "" || repoName == "" || rel == "" {
+	if len(s.cfg.Peers) == 0 || repoName == "" || rel == "" {
 		return
 	}
 	notice := peer.Notice{Instance: s.cfg.Name, Repo: repoName, Path: rel, Action: action}
@@ -473,16 +545,18 @@ func (s *Server) remoteCatalog(ctx context.Context) []peer.Remote {
 		return s.catalog.items
 	}
 	var items []peer.Remote
-	if s.cfg.Internal.SharedSecret != "" {
-		for _, p := range s.cfg.Peers {
-			cat, err := s.peers.FetchCatalog(ctx, p.URL)
-			if err != nil {
-				s.logger.Warn("catalogue pair", "peer", p.Name, "error", err)
-				continue
-			}
-			for _, it := range cat.Items {
-				items = append(items, peer.Remote{PeerName: p.Name, BaseURL: p.URL, Item: it})
-			}
+	for _, p := range s.cfg.Peers {
+		cat, err := s.peers.FetchCatalog(ctx, p.URL)
+		if err != nil {
+			s.logger.Warn("catalogue pair", "peer", p.Name, "error", err)
+			_ = s.store.UpsertPeer(ctx, &store.PeerStatus{Name: p.Name, URL: p.URL, LastError: err.Error()})
+			continue
+		}
+		_ = s.store.UpsertPeer(ctx, &store.PeerStatus{
+			Name: p.Name, URL: p.URL, LastSeen: time.Now().UTC(), ArtifactCount: len(cat.Items),
+		})
+		for _, it := range cat.Items {
+			items = append(items, peer.Remote{PeerName: p.Name, BaseURL: p.URL, Item: it})
 		}
 	}
 	s.catalog.at = time.Now()
@@ -514,11 +588,7 @@ func (s *Server) runReplication(ctx context.Context) {
 
 // replicateOnce rapatrie les artefacts manquants ou plus récents depuis les pairs.
 func (s *Server) replicateOnce(ctx context.Context) error {
-	if s.cfg.Internal.SharedSecret == "" {
-		return fmt.Errorf("secret interne absent")
-	}
 	var problems []string
-	rpm := map[string]store.Repository{}
 	for _, p := range s.cfg.Peers {
 		cat, err := s.peers.FetchCatalog(ctx, p.URL)
 		if err != nil {
@@ -537,14 +607,16 @@ func (s *Server) replicateOnce(ctx context.Context) error {
 				problems = append(problems, item.Repo+"/"+item.Path+": "+err.Error())
 				continue
 			}
-			if item.Type == "rpm" {
-				if rp, err := s.store.GetRepositoryByName(ctx, item.Repo); err == nil {
-					rpm[rp.Name] = *rp
-				}
-			}
 		}
 	}
-	for _, rp := range rpm {
+	repos, err := s.store.ListRepositories(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rp := range repos {
+		if !index.Supported(rp.Type) || !s.cfg.ReplicatesRepo(rp.Name) {
+			continue
+		}
 		if err := s.writeIndex(ctx, rp, "peer"); err != nil {
 			problems = append(problems, rp.Name+": "+err.Error())
 		}
@@ -559,7 +631,7 @@ func (s *Server) pullItem(ctx context.Context, base, instance string, item peer.
 	rp, err := s.store.GetRepositoryByName(ctx, item.Repo)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return fmt.Errorf("dépôt %s absent sur cette instance", item.Repo)
 		}
 		return err
 	}
@@ -579,7 +651,20 @@ func (s *Server) pullItem(ctx context.Context, base, instance string, item peer.
 		} else if existing.SHA256 == item.SHA256 {
 			return nil
 		} else if !item.UploadedAt.After(existing.UploadedAt) {
+			_ = s.store.AppendAudit(ctx, "peer:"+instance, "replication.conflict",
+				item.Repo+"/"+item.Path+" local="+existing.SHA256+" pair="+item.SHA256+" conservé")
+			_ = s.store.UpsertReplication(ctx, &store.ReplicationStatus{
+				PeerName: instance, Repo: item.Repo, Path: item.Path, SHA256: item.SHA256,
+				Status: "conflict", Detail: "copie locale conservée",
+			})
 			return nil
+		} else {
+			_ = s.store.AppendAudit(ctx, "peer:"+instance, "replication.conflict",
+				item.Repo+"/"+item.Path+" local="+existing.SHA256+" pair="+item.SHA256+" remplacé")
+			_ = s.store.UpsertReplication(ctx, &store.ReplicationStatus{
+				PeerName: instance, Repo: item.Repo, Path: item.Path, SHA256: item.SHA256,
+				Status: "conflict", Detail: "copie du pair retenue",
+			})
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -593,6 +678,10 @@ func (s *Server) pullItem(ctx context.Context, base, instance string, item peer.
 	if err != nil {
 		return err
 	}
+	if item.SHA256 != "" && art.SHA256 != item.SHA256 {
+		_ = s.repos.Get(rp.Type).Delete(ctx, *rp, item.Path)
+		return fmt.Errorf("empreinte reçue différente de celle du catalogue")
+	}
 	if !item.UploadedAt.IsZero() {
 		art.UploadedAt = item.UploadedAt.UTC()
 		if err := s.store.UpsertArtifact(ctx, art); err != nil {
@@ -600,7 +689,183 @@ func (s *Server) pullItem(ctx context.Context, base, instance string, item peer.
 		}
 	}
 	_ = s.store.AppendAudit(ctx, "peer:"+instance, "artifact.replicate", item.Repo+"/"+item.Path)
+	_ = s.store.UpsertReplication(ctx, &store.ReplicationStatus{
+		PeerName: instance, Repo: item.Repo, Path: item.Path, SHA256: art.SHA256, Status: "pulled",
+	})
 	return nil
+}
+
+func (s *Server) markPendingTransfer(ctx context.Context, art *store.Artifact, kind string) {
+	if art == nil || art.ID == 0 {
+		return
+	}
+	art.Metadata = `{"pending_transfer":true,"type":"` + kind + `"}`
+	if err := s.store.UpsertArtifact(ctx, art); err != nil {
+		s.logger.Warn("marquage de transfert", "path", art.RelPath(), "error", err)
+	}
+}
+
+func pendingTransfer(meta string) bool {
+	return strings.Contains(meta, `"pending_transfer":true`)
+}
+
+// retryPendingTransfers renvoie vers un pair compétent les fichiers gardés en repli local.
+func (s *Server) retryPendingTransfers(ctx context.Context) {
+	repos, err := s.store.ListRepositories(ctx)
+	if err != nil {
+		return
+	}
+	for _, rp := range repos {
+		arts, err := s.store.ListAllArtifacts(ctx, rp.ID)
+		if err != nil {
+			continue
+		}
+		for _, art := range arts {
+			if !pendingTransfer(art.Metadata) {
+				continue
+			}
+			kind := config.TypeForPath(rp.Type, art.RelPath())
+			if s.cfg.HandlesType(kind) {
+				art.Metadata = "{}"
+				_ = s.store.UpsertArtifact(ctx, &art)
+				continue
+			}
+			rc, err := s.files.Open(rp.Name, art.RelPath())
+			if err != nil {
+				continue
+			}
+			tmp, err := os.CreateTemp("", "repoz-retry-*")
+			if err != nil {
+				_ = rc.Close()
+				continue
+			}
+			_, copyErr := io.Copy(tmp, rc)
+			_ = rc.Close()
+			if copyErr != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmp.Name())
+				continue
+			}
+			if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmp.Name())
+				continue
+			}
+			name, err := s.forwardUpload(ctx, rp, kind, art.RelPath(), tmp)
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			if err != nil {
+				s.logger.Warn("transfert différé", "repo", rp.Name, "path", art.RelPath(), "error", err)
+				continue
+			}
+			if !s.cfg.Replication.Enabled {
+				_ = s.repos.Get(rp.Type).Delete(ctx, rp, art.RelPath())
+			} else {
+				art.Metadata = "{}"
+				_ = s.store.UpsertArtifact(ctx, &art)
+			}
+			s.notifyPeers(rp.Name, art.RelPath(), "upload")
+			_ = s.store.AppendAudit(ctx, "system", "artifact.forward", rp.Name+"/"+art.RelPath()+" -> "+name)
+		}
+	}
+}
+
+func (s *Server) pendingLoop(ctx context.Context) {
+	t := time.NewTicker(2 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.retryPendingTransfers(ctx)
+		}
+	}
+}
+
+// forwardScanned transfère les fichiers découverts sur le disque vers l'instance spécialisée.
+func (s *Server) forwardScanned(ctx context.Context, found []string) {
+	for _, item := range found {
+		repoName, rel, ok := strings.Cut(item, "/")
+		if !ok || rel == "" {
+			continue
+		}
+		rp, err := s.store.GetRepositoryByName(ctx, repoName)
+		if err != nil {
+			continue
+		}
+		if index.IsGenerated(rp.Type, rel) {
+			continue
+		}
+		kind := config.TypeForPath(rp.Type, rel)
+		if s.cfg.HandlesType(kind) {
+			continue
+		}
+		rc, err := s.files.Open(rp.Name, rel)
+		if err != nil {
+			continue
+		}
+		tmp, err := os.CreateTemp("", "repoz-scan-*")
+		if err != nil {
+			_ = rc.Close()
+			continue
+		}
+		_, copyErr := io.Copy(tmp, rc)
+		_ = rc.Close()
+		if copyErr != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			continue
+		}
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			continue
+		}
+		name, err := s.forwardUpload(ctx, *rp, kind, rel, tmp)
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		if err != nil {
+			if s.cfg.FallbackLocal() {
+				dir, file, splitErr := storage.SplitPath(rel)
+				if splitErr == nil {
+					if art, getErr := s.store.GetArtifact(ctx, rp.ID, dir, file); getErr == nil {
+						s.markPendingTransfer(ctx, art, kind)
+					}
+				}
+			}
+			s.logger.Warn("transfert après scan", "repo", rp.Name, "path", rel, "error", err)
+			continue
+		}
+		if !s.cfg.Replication.Enabled {
+			_ = s.repos.Get(rp.Type).Delete(ctx, *rp, rel)
+		}
+		s.notifyPeers(rp.Name, rel, "upload")
+		_ = s.store.AppendAudit(ctx, "system", "artifact.forward", rp.Name+"/"+rel+" -> "+name)
+	}
+}
+
+// proxyFromPeer sert un artefact détenu par un pair, sans le conserver ici.
+func (s *Server) proxyFromPeer(w http.ResponseWriter, r *http.Request, repoName, rel string) bool {
+	item, ok := s.remoteItem(r.Context(), repoName, rel)
+	if !ok {
+		return false
+	}
+	body, err := s.peers.GetArtifact(r.Context(), item.BaseURL, repoName, item.Item.Path)
+	if err != nil {
+		s.logger.Warn("proxy pair", "repo", repoName, "path", rel, "error", err)
+		return false
+	}
+	defer body.Close()
+	w.Header().Set("Content-Type", contentTypeFor(item.Item.Path))
+	if item.Item.Size > 0 {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", item.Item.Size))
+	}
+	if item.Item.SHA256 != "" {
+		w.Header().Set("X-Checksum-SHA256", item.Item.SHA256)
+	}
+	_, _ = io.Copy(w, body)
+	return true
 }
 
 func (s *Server) handleRegenIndex(w http.ResponseWriter, r *http.Request) {
@@ -667,6 +932,16 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		if !ok && (id == nil || !id.IsAdmin) {
 			continue
 		}
+		dup := false
+		for _, row := range rows {
+			if !row.Remote && row.Repo == item.Item.Repo && row.Path == item.Item.Path {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
 		rows = append(rows, catalogRow{
 			Instance: item.PeerName,
 			Repo:     item.Item.Repo,
@@ -678,4 +953,56 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.render(w, r, "catalog", "Catalogue", map[string]any{"Rows": rows})
+}
+
+func (s *Server) handleAPICatalog(w http.ResponseWriter, r *http.Request) {
+	if identityFrom(r) == nil {
+		writeErr(w, http.StatusUnauthorized, "authentification requise")
+		return
+	}
+	visible, err := s.visibleRepos(r)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "erreur interne")
+		return
+	}
+	allowed := map[string]struct{}{}
+	for _, rv := range visible {
+		allowed[rv.Repo.Name] = struct{}{}
+	}
+	type row struct {
+		Instance string `json:"instance"`
+		Repo     string `json:"repo"`
+		Path     string `json:"path"`
+		Size     int64  `json:"size"`
+		SHA256   string `json:"sha256"`
+		Remote   bool   `json:"remote"`
+	}
+	var rows []row
+	seen := map[string]struct{}{}
+	for _, rv := range visible {
+		arts, err := s.store.ListAllArtifacts(r.Context(), rv.Repo.ID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "erreur interne")
+			return
+		}
+		for _, a := range arts {
+			rows = append(rows, row{Instance: s.cfg.Name, Repo: rv.Repo.Name, Path: a.RelPath(), Size: a.Size, SHA256: a.SHA256})
+			seen[rv.Repo.Name+"/"+a.RelPath()] = struct{}{}
+		}
+	}
+	id := identityFrom(r)
+	for _, item := range s.remoteCatalog(r.Context()) {
+		_, ok := allowed[item.Item.Repo]
+		if !ok && (id == nil || !id.IsAdmin) {
+			continue
+		}
+		if _, dup := seen[item.Item.Repo+"/"+item.Item.Path]; dup {
+			continue
+		}
+		rows = append(rows, row{
+			Instance: item.PeerName, Repo: item.Item.Repo, Path: item.Item.Path,
+			Size: item.Item.Size, SHA256: item.Item.SHA256, Remote: true,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": rows})
 }

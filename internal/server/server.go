@@ -48,6 +48,14 @@ type Server struct {
 	jobCtx     context.Context
 
 	multipartMu sync.Mutex
+
+	loginMu sync.Mutex
+	logins  map[string]loginAttempt
+}
+
+type loginAttempt struct {
+	fails int
+	until time.Time
 }
 
 // New assemble le serveur, les templates et les routes.
@@ -76,6 +84,7 @@ func New(cfg *config.Config, logger *slog.Logger, st store.Store, files *storage
 		peers:    peers,
 		tmpl:     tmpl,
 		mux:      http.NewServeMux(),
+		logins:   map[string]loginAttempt{},
 	}
 	s.routes()
 	return s, nil
@@ -104,6 +113,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /{$}", s.handleDashboard)
 	s.mux.HandleFunc("GET /catalog", s.handleCatalog)
+	s.mux.HandleFunc("GET /api/v1/catalog", s.handleAPICatalog)
 	s.mux.HandleFunc("GET /repos", s.handleRepoList)
 	s.mux.HandleFunc("GET /repos/{name}", s.handleRepo)
 	s.mux.HandleFunc("POST /repos/{name}/upload", s.handleUpload)
@@ -114,8 +124,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /repos/{name}/acl", s.handleACLAdd)
 	s.mux.HandleFunc("POST /repos/{name}/acl/delete", s.handleACLDelete)
 	s.mux.HandleFunc("GET /r/{name}/{path...}", s.handleDownload)
+	s.mux.HandleFunc("POST /r/{name}", s.handlePublish)
+	s.mux.HandleFunc("POST /r/{name}/{$}", s.handlePublish)
+	s.mux.HandleFunc("PUT /r/{name}", s.handlePublish)
+	s.mux.HandleFunc("PUT /r/{name}/{$}", s.handlePublish)
+	s.mux.HandleFunc("POST /r/{name}/{path...}", s.handlePublish)
+	s.mux.HandleFunc("PUT /r/{name}/{path...}", s.handlePublish)
 
 	s.mux.HandleFunc("GET /account", s.handleAccount)
+	s.mux.HandleFunc("POST /account/password", s.handlePasswordChange)
 	s.mux.HandleFunc("POST /account/tokens", s.handleTokenCreate)
 	s.mux.HandleFunc("POST /account/tokens/delete", s.handleTokenDelete)
 
@@ -162,6 +179,44 @@ func (s *Server) Handler() http.Handler {
 	return s.logRequests(s.authenticate(s.mux))
 }
 
+// s3VirtualBucket retourne le compartiment d'une requête bucket.<virtual_host>.
+func (s *Server) s3VirtualBucket(r *http.Request) string {
+	host := s.cfg.S3.VirtualHost
+	if host == "" {
+		return ""
+	}
+	reqHost := r.Host
+	if h, _, ok := strings.Cut(reqHost, ":"); ok {
+		reqHost = h
+	}
+	suffix := "." + host
+	if !strings.HasSuffix(strings.ToLower(reqHost), strings.ToLower(suffix)) {
+		return ""
+	}
+	bucket := reqHost[:len(reqHost)-len(suffix)]
+	if bucket == "" || strings.Contains(bucket, ".") {
+		return ""
+	}
+	return bucket
+}
+
+// rewriteS3Request transforme bucket.<virtual_host>/clé en /s3/bucket/clé.
+func (s *Server) rewriteS3Request(r *http.Request) *http.Request {
+	bucket := s.s3VirtualBucket(r)
+	if bucket == "" {
+		return r
+	}
+	clone := r.Clone(r.Context())
+	key := strings.TrimPrefix(r.URL.Path, "/")
+	if key == "" {
+		clone.URL.Path = "/s3/" + bucket
+	} else {
+		clone.URL.Path = "/s3/" + bucket + "/" + key
+	}
+	clone.URL.RawPath = ""
+	return clone
+}
+
 // Start démarre le serveur et le scan périodique, puis attend l'annulation du contexte.
 func (s *Server) Start(ctx context.Context) error {
 	if err := s.store.FailInterruptedJobs(ctx); err != nil {
@@ -186,6 +241,7 @@ func (s *Server) Start(ctx context.Context) error {
 	if every, err := s.cfg.MaintenanceInterval(); err == nil && every > 0 {
 		go s.maintainLoop(ctx, every)
 	}
+	go s.pendingLoop(ctx)
 
 	srv := &http.Server{
 		Addr:              s.cfg.Listen,
@@ -240,6 +296,8 @@ func (s *Server) scanLoop(ctx context.Context, every time.Duration) {
 				s.logger.Error("scan filesystem", "error", err)
 				continue
 			}
+			s.forwardScanned(ctx, report.Found)
+			s.retryPendingTransfers(ctx)
 			s.logger.Info("scan filesystem", "added", report.Added, "updated", report.Updated, "removed", report.Removed)
 		}
 	}

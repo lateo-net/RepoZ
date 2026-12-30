@@ -77,6 +77,11 @@ type Store interface {
 
 	ExportBackup(ctx context.Context) (*Backup, error)
 	ImportBackup(ctx context.Context, backup *Backup) error
+
+	UpsertPeer(ctx context.Context, p *PeerStatus) error
+	ListPeers(ctx context.Context) ([]PeerStatus, error)
+	UpsertReplication(ctx context.Context, st *ReplicationStatus) error
+	ListReplication(ctx context.Context, limit int) ([]ReplicationStatus, error)
 }
 
 // SQLStore implémente Store via database/sql.

@@ -1,8 +1,8 @@
 package server
 
 import (
+	"crypto/md5"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -131,7 +131,7 @@ func (s *Server) s3UploadPart(w http.ResponseWriter, r *http.Request, bucket, ke
 		return
 	}
 	tmpName := tmp.Name()
-	h := sha256.New()
+	h := md5.New()
 	n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r.Body, maxPartBytes+1))
 	closeErr := tmp.Close()
 	if copyErr != nil || closeErr != nil || n > maxPartBytes {
@@ -225,23 +225,56 @@ func (s *Server) s3CompleteMultipart(w http.ResponseWriter, r *http.Request, buc
 		}
 		_ = pw.CloseWithError(err)
 	}()
-	art, _, err := s.upload(r, *rp, key, actorName(identityFrom(r)), pr)
+	art, forwarded, err := s.upload(r, *rp, key, actorName(identityFrom(r)), pr)
 	_ = pr.Close()
 	if err != nil {
 		s3Fail(w, http.StatusBadRequest, "InvalidRequest", err.Error())
 		return
 	}
+	etag := ""
+	if art != nil && forwarded == "" {
+		etag = s.multipartETag(files)
+		if etag != "" {
+			d := parseDigests(art.Metadata)
+			d.S3ETag = etag
+			art.Metadata = mergeDigests(art.Metadata, d)
+			_ = s.store.UpsertArtifact(r.Context(), art)
+		} else {
+			etag = s.artifactETag(art)
+		}
+	}
 	s.multipartMu.Lock()
 	_ = os.RemoveAll(dir)
 	s.multipartMu.Unlock()
-	_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "artifact.upload", bucket+"/"+key)
+	if forwarded != "" {
+		_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "artifact.forward", bucket+"/"+key+" -> "+forwarded)
+	} else {
+		_ = s.store.AppendAudit(r.Context(), actorName(identityFrom(r)), "artifact.upload", bucket+"/"+key)
+	}
 	writeS3XML(w, http.StatusOK, struct {
 		XMLName  xml.Name `xml:"CompleteMultipartUploadResult"`
 		Location string   `xml:"Location"`
 		Bucket   string   `xml:"Bucket"`
 		Key      string   `xml:"Key"`
 		ETag     string   `xml:"ETag"`
-	}{Location: "/s3/" + bucket + "/" + key, Bucket: bucket, Key: key, ETag: `"` + art.SHA256 + `"`})
+	}{Location: "/s3/" + bucket + "/" + key, Bucket: bucket, Key: key, ETag: `"` + etag + `"`})
+}
+
+// multipartETag suit la forme S3 : MD5 des MD5 binaires des parties, puis "-N".
+func (s *Server) multipartETag(files []string) string {
+	h := md5.New()
+	for _, path := range files {
+		sum, err := os.ReadFile(path + ".sha256")
+		if err != nil {
+			return ""
+		}
+		raw, err := hex.DecodeString(strings.TrimSpace(string(sum)))
+		if err != nil {
+			return ""
+		}
+		_, _ = h.Write(raw)
+	}
+	return hex.EncodeToString(h.Sum(nil)) + "-" + strconv.Itoa(len(files))
 }
 
 func (s *Server) s3AbortMultipart(w http.ResponseWriter, r *http.Request, bucket, key string) {

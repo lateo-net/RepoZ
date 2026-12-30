@@ -63,6 +63,18 @@ func TestIdentify(t *testing.T) {
 	if !ok || whl.Ecosystem != "pypi" || whl.Name != "demo" || whl.Version != "1.0.0" {
 		t.Fatalf("wheel: %+v %v", whl, ok)
 	}
+	conda, ok := Identify("conda", "demo-1.0-0.conda")
+	if !ok || conda.Ecosystem != "conda" || conda.Name != "demo" || conda.Version != "1.0" {
+		t.Fatalf("conda: %+v %v", conda, ok)
+	}
+	crate, ok := Identify("cargo", "demo-1.2.3.crate")
+	if !ok || crate.Ecosystem != "cargo" || crate.Name != "demo" || crate.Version != "1.2.3" {
+		t.Fatalf("cargo: %+v %v", crate, ok)
+	}
+	nupkg, ok := Identify("nuget", "Demo.Lib.1.2.3.nupkg")
+	if !ok || nupkg.Ecosystem != "nuget" || nupkg.Name != "demo.lib" || nupkg.Version != "1.2.3" {
+		t.Fatalf("nuget: %+v %v", nupkg, ok)
+	}
 }
 
 func TestParseSimpleAndOSV(t *testing.T) {
@@ -92,6 +104,28 @@ func TestParseSimpleAndOSV(t *testing.T) {
 	}
 	if Affected("pypi", recs[0].ExactVersion, recs[0].Introduced, recs[0].Fixed, "1.2.0") {
 		t.Fatal("1.2.0 est le correctif")
+	}
+
+	ghsa := `{
+		"ghsa_id": "GHSA-xxxx-yyyy-zzzz",
+		"cve_id": "CVE-2024-0002",
+		"summary": "exemple github",
+		"severity": "high",
+		"vulnerabilities": [{
+			"package": {"ecosystem": "pip", "name": "Demo"},
+			"vulnerable_version_range": ">= 1.0.0, < 1.2.0",
+			"first_patched_version": "1.2.0"
+		}]
+	}`
+	format, recs, err = Parse("ghsa.json", strings.NewReader(ghsa))
+	if err != nil || format != "ghsa" || len(recs) != 1 {
+		t.Fatalf("ghsa: %s %+v %v", format, recs, err)
+	}
+	if recs[0].VulnID != "CVE-2024-0002" || recs[0].Package != "demo" || recs[0].Fixed != "1.2.0" {
+		t.Fatalf("ghsa normalisé: %+v", recs[0])
+	}
+	if !Affected("pypi", recs[0].ExactVersion, recs[0].Introduced, recs[0].Fixed, "1.0.0") {
+		t.Fatal("1.0.0 devrait être dans la plage GHSA")
 	}
 }
 

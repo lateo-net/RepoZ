@@ -40,6 +40,24 @@ func Identify(repoType, filename string) (Package, bool) {
 			return Package{}, false
 		}
 		return Package{Ecosystem: "npm", Name: strings.ToLower(name), Version: ver}, true
+	case "conda":
+		name, ver, ok := condaVersion(filename)
+		if !ok {
+			return Package{}, false
+		}
+		return Package{Ecosystem: "conda", Name: strings.ToLower(name), Version: ver}, true
+	case "cargo":
+		name, ver, ok := index.CargoFile(filename)
+		if !ok {
+			return Package{}, false
+		}
+		return Package{Ecosystem: "cargo", Name: name, Version: ver}, true
+	case "nuget":
+		name, ver, ok := nugetVersion(filename)
+		if !ok {
+			return Package{}, false
+		}
+		return Package{Ecosystem: "nuget", Name: strings.ToLower(name), Version: ver}, true
 	default:
 		return Package{}, false
 	}
@@ -130,6 +148,47 @@ func rpmVersion(filename string) (string, string, bool) {
 	return rest[:ver], rest[ver+1:], true
 }
 
+func condaVersion(filename string) (string, string, bool) {
+	lower := strings.ToLower(filename)
+	stem := filename
+	switch {
+	case strings.HasSuffix(lower, ".tar.bz2"):
+		stem = filename[:len(filename)-len(".tar.bz2")]
+	case strings.HasSuffix(lower, ".conda"):
+		stem = filename[:len(filename)-len(".conda")]
+	default:
+		return "", "", false
+	}
+	parts := strings.Split(stem, "-")
+	if len(parts) < 3 || !looksNumeric(parts[len(parts)-2]) {
+		return "", "", false
+	}
+	name := strings.Join(parts[:len(parts)-2], "-")
+	if name == "" {
+		return "", "", false
+	}
+	return name, parts[len(parts)-2], true
+}
+
+func nugetVersion(filename string) (string, string, bool) {
+	if !strings.HasSuffix(strings.ToLower(filename), ".nupkg") {
+		return "", "", false
+	}
+	stem := filename[:len(filename)-len(".nupkg")]
+	parts := strings.Split(stem, ".")
+	for i := 1; i < len(parts); i++ {
+		if looksNumeric(parts[i]) {
+			name := strings.Join(parts[:i], ".")
+			ver := strings.Join(parts[i:], ".")
+			if name == "" || ver == "" {
+				return "", "", false
+			}
+			return name, ver, true
+		}
+	}
+	return "", "", false
+}
+
 func looksNumeric(s string) bool {
 	return s != "" && s[0] >= '0' && s[0] <= '9'
 }
@@ -154,6 +213,10 @@ func NormEco(s string) string {
 		return "npm"
 	case "crates.io", "cargo", "crates":
 		return "cargo"
+	case "conda":
+		return "conda"
+	case "nuget":
+		return "nuget"
 	case "rpm", "redhat", "almalinux", "rocky", "fedora":
 		return "rpm"
 	case "go", "golang":

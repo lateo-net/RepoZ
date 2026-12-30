@@ -32,14 +32,15 @@ type condaPkg struct {
 	MD5         string   `json:"md5,omitempty"`
 }
 
+type condaBucket struct {
+	tar   map[string]condaPkg
+	conda map[string]condaPkg
+}
+
 // BuildConda écrit un repodata.json par sous-répertoire (noarch, linux-64, …).
 // Un paquet à la racine est rangé dans noarch.
 func BuildConda(arts []store.Artifact, open Opener) (map[string][]byte, error) {
-	type bucket struct {
-		tar   map[string]condaPkg
-		conda map[string]condaPkg
-	}
-	subs := map[string]*bucket{}
+	subs := map[string]*condaBucket{}
 	for _, a := range arts {
 		rel := a.RelPath()
 		if IsGenerated("conda", rel) {
@@ -92,7 +93,7 @@ func BuildConda(arts []store.Artifact, open Opener) (map[string][]byte, error) {
 		}
 		b := subs[subdir]
 		if b == nil {
-			b = &bucket{tar: map[string]condaPkg{}, conda: map[string]condaPkg{}}
+			b = &condaBucket{tar: map[string]condaPkg{}, conda: map[string]condaPkg{}}
 			subs[subdir] = b
 		}
 		if isConda {
@@ -101,8 +102,9 @@ func BuildConda(arts []store.Artifact, open Opener) (map[string][]byte, error) {
 			b.tar[a.Filename] = pkg
 		}
 	}
-	if len(subs) == 0 {
-		subs["noarch"] = &bucket{tar: map[string]condaPkg{}, conda: map[string]condaPkg{}}
+	// conda interroge noarch même si le dépôt n'a que des paquets d'une autre plateforme.
+	if subs["noarch"] == nil {
+		subs["noarch"] = &condaBucket{tar: map[string]condaPkg{}, conda: map[string]condaPkg{}}
 	}
 	out := map[string][]byte{}
 	names := make([]string, 0, len(subs))
@@ -123,9 +125,63 @@ func BuildConda(arts []store.Artifact, open Opener) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		out[sub+"/repodata.json"] = append(raw, '\n')
+		page := append(raw, '\n')
+		out[sub+"/repodata.json"] = page
+		out[sub+"/current_repodata.json"] = page
 	}
+	channel, err := condaChannelData(subs, names)
+	if err != nil {
+		return nil, err
+	}
+	out["channeldata.json"] = channel
 	return out, nil
+}
+
+func condaChannelData(subs map[string]*condaBucket, names []string) ([]byte, error) {
+	type pkgInfo struct {
+		Version string   `json:"version"`
+		Subdirs []string `json:"subdirs"`
+	}
+	packages := map[string]pkgInfo{}
+	for _, sub := range names {
+		b := subs[sub]
+		add := func(p condaPkg) {
+			if p.Name == "" {
+				return
+			}
+			cur := packages[p.Name]
+			if cur.Version == "" || CompareVersion(p.Version, cur.Version) > 0 {
+				cur.Version = p.Version
+			}
+			seen := false
+			for _, s := range cur.Subdirs {
+				if s == sub {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				cur.Subdirs = append(cur.Subdirs, sub)
+			}
+			packages[p.Name] = cur
+		}
+		for _, p := range b.tar {
+			add(p)
+		}
+		for _, p := range b.conda {
+			add(p)
+		}
+	}
+	doc := map[string]any{
+		"channeldata_version": 1,
+		"subdirs":             names,
+		"packages":            packages,
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
 }
 
 func condaFromName(filename, subdir string) condaPkg {

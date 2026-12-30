@@ -16,7 +16,7 @@ import (
 // MaxRecords borne un import pour rester utilisable sur une instance isolée.
 const MaxRecords = 200000
 
-// Parse lit une liste OSV, NVD ou un format simple et retourne les enregistrements.
+// Parse lit une liste OSV, NVD, GitHub Advisory ou un format simple et retourne les enregistrements.
 func Parse(filename string, r io.Reader) (format string, records []store.Vuln, err error) {
 	raw, err := io.ReadAll(io.LimitReader(r, 512<<20))
 	if err != nil {
@@ -117,6 +117,10 @@ func parseJSON(raw []byte) (string, []store.Vuln, error) {
 		}
 		return "osv", all, nil
 	}
+	if bytes.Contains(raw, []byte(`"ghsa_id"`)) {
+		recs, err := parseOne(raw)
+		return "ghsa", recs, err
+	}
 	if bytes.Contains(raw, []byte(`"CVE_Items"`)) || bytes.Contains(raw, []byte(`"vulnerabilities"`)) {
 		recs, err := parseNVD(raw)
 		return "nvd", recs, err
@@ -154,6 +158,9 @@ func parseJSON(raw []byte) (string, []store.Vuln, error) {
 }
 
 func parseOne(raw []byte) ([]store.Vuln, error) {
+	if recs, ok := parseGHSA(raw); ok {
+		return recs, nil
+	}
 	var doc osvDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -162,6 +169,94 @@ func parseOne(raw []byte) ([]store.Vuln, error) {
 		return nil, fmt.Errorf("entrée OSV sans id ou sans paquet affecté")
 	}
 	return fromOSV(doc), nil
+}
+
+// parseGHSA lit le format d'export GitHub Advisory (ghsa_id + vulnerabilities).
+func parseGHSA(raw []byte) ([]store.Vuln, bool) {
+	var doc struct {
+		GHSAID          string `json:"ghsa_id"`
+		CVEID           string `json:"cve_id"`
+		Summary         string `json:"summary"`
+		Description     string `json:"description"`
+		Severity        string `json:"severity"`
+		Vulnerabilities []struct {
+			Package struct {
+				Ecosystem string `json:"ecosystem"`
+				Name      string `json:"name"`
+			} `json:"package"`
+			VulnerableVersionRange string `json:"vulnerable_version_range"`
+			FirstPatchedVersion    any    `json:"first_patched_version"`
+		} `json:"vulnerabilities"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.GHSAID == "" || len(doc.Vulnerabilities) == 0 {
+		return nil, false
+	}
+	id := doc.GHSAID
+	if doc.CVEID != "" {
+		id = doc.CVEID
+	}
+	summary := doc.Summary
+	if summary == "" {
+		summary = doc.Description
+	}
+	summary = clip(summary, 400)
+	severity := strings.ToUpper(doc.Severity)
+	var out []store.Vuln
+	for _, v := range doc.Vulnerabilities {
+		eco := NormEco(v.Package.Ecosystem)
+		name := NormPackage(eco, v.Package.Name)
+		if eco == "" || name == "" {
+			continue
+		}
+		introduced, fixed, exact := parseGHSARange(v.VulnerableVersionRange)
+		if patched := ghsaPatched(v.FirstPatchedVersion); patched != "" {
+			fixed = patched
+			exact = ""
+		}
+		if introduced == "" && fixed == "" && exact == "" {
+			continue
+		}
+		out = append(out, store.Vuln{
+			VulnID: id, Ecosystem: eco, Package: name,
+			Introduced: introduced, Fixed: fixed, ExactVersion: exact,
+			Severity: severity, Summary: summary,
+		})
+	}
+	return out, len(out) > 0
+}
+
+func ghsaPatched(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case map[string]any:
+		if s, ok := t["identifier"].(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+// parseGHSARange lit une plage GitHub du type ">= 1.0.0, < 1.2.3".
+func parseGHSARange(spec string) (introduced, fixed, exact string) {
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		switch {
+		case strings.HasPrefix(part, ">="):
+			introduced = strings.TrimSpace(part[2:])
+		case strings.HasPrefix(part, ">"):
+			introduced = strings.TrimSpace(part[1:])
+		case strings.HasPrefix(part, "<="):
+			fixed = strings.TrimSpace(part[2:])
+		case strings.HasPrefix(part, "<"):
+			fixed = strings.TrimSpace(part[1:])
+		case strings.HasPrefix(part, "="):
+			exact = strings.TrimSpace(part[1:])
+		case part != "":
+			exact = part
+		}
+	}
+	return introduced, fixed, exact
 }
 
 type osvDoc struct {
@@ -212,7 +307,6 @@ func fromOSV(doc osvDoc) []store.Vuln {
 					ExactVersion: ver, Severity: severity, Summary: summary,
 				})
 			}
-			continue
 		}
 		for _, rg := range aff.Ranges {
 			var introduced, fixed string
@@ -241,9 +335,7 @@ func parseNVD(raw []byte) ([]store.Vuln, error) {
 		Vulnerabilities []struct {
 			CVE nvdCVE `json:"cve"`
 		} `json:"vulnerabilities"`
-		CVEItems []struct {
-			CVE nvdCVE `json:"cve"`
-		} `json:"CVE_Items"`
+		CVEItems []nvd11Item `json:"CVE_Items"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -252,8 +344,8 @@ func parseNVD(raw []byte) ([]store.Vuln, error) {
 	for _, v := range doc.Vulnerabilities {
 		cves = append(cves, v.CVE)
 	}
-	for _, v := range doc.CVEItems {
-		cves = append(cves, v.CVE)
+	for _, item := range doc.CVEItems {
+		cves = append(cves, item.cve())
 	}
 	var out []store.Vuln
 	for _, cve := range cves {
@@ -289,6 +381,84 @@ type nvdCVE struct {
 			} `json:"cpeMatch"`
 		} `json:"nodes"`
 	} `json:"configurations"`
+}
+
+// nvd11Item est une entrée du flux NVD 1.1.
+type nvd11Item struct {
+	CVE struct {
+		Meta struct {
+			ID string `json:"ID"`
+		} `json:"CVE_data_meta"`
+		Description struct {
+			Data []struct {
+				Lang  string `json:"lang"`
+				Value string `json:"value"`
+			} `json:"description_data"`
+		} `json:"description"`
+	} `json:"cve"`
+	Configurations struct {
+		Nodes []struct {
+			CPEMatch []struct {
+				Vulnerable bool   `json:"vulnerable"`
+				URI        string `json:"cpe23Uri"`
+			} `json:"cpe_match"`
+		} `json:"nodes"`
+	} `json:"configurations"`
+	Impact struct {
+		BaseMetricV3 struct {
+			CVSSV3 struct {
+				BaseSeverity string `json:"baseSeverity"`
+			} `json:"cvssV3"`
+		} `json:"baseMetricV3"`
+	} `json:"impact"`
+}
+
+func (item nvd11Item) cve() nvdCVE {
+	cve := nvdCVE{ID: item.CVE.Meta.ID}
+	for _, d := range item.CVE.Description.Data {
+		cve.Descriptions = append(cve.Descriptions, struct {
+			Lang  string `json:"lang"`
+			Value string `json:"value"`
+		}{Lang: d.Lang, Value: d.Value})
+	}
+	if sev := item.Impact.BaseMetricV3.CVSSV3.BaseSeverity; sev != "" {
+		cve.Metrics.V31 = append(cve.Metrics.V31, struct {
+			CVSSData struct {
+				BaseSeverity string `json:"baseSeverity"`
+			} `json:"cvssData"`
+		}{CVSSData: struct {
+			BaseSeverity string `json:"baseSeverity"`
+		}{BaseSeverity: sev}})
+	}
+	var node struct {
+		CPEMatch []struct {
+			Criteria   string `json:"criteria"`
+			Vulnerable bool   `json:"vulnerable"`
+		} `json:"cpeMatch"`
+	}
+	for _, n := range item.Configurations.Nodes {
+		node.CPEMatch = nil
+		for _, m := range n.CPEMatch {
+			node.CPEMatch = append(node.CPEMatch, struct {
+				Criteria   string `json:"criteria"`
+				Vulnerable bool   `json:"vulnerable"`
+			}{Criteria: m.URI, Vulnerable: m.Vulnerable})
+		}
+		cve.Configurations = append(cve.Configurations, struct {
+			Nodes []struct {
+				CPEMatch []struct {
+					Criteria   string `json:"criteria"`
+					Vulnerable bool   `json:"vulnerable"`
+				} `json:"cpeMatch"`
+			} `json:"nodes"`
+		}{Nodes: []struct {
+			CPEMatch []struct {
+				Criteria   string `json:"criteria"`
+				Vulnerable bool   `json:"vulnerable"`
+			} `json:"cpeMatch"`
+		}{node}})
+	}
+	return cve
 }
 
 func fromNVD(cve nvdCVE) []store.Vuln {

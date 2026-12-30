@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -72,6 +73,57 @@ func TestSQLiteUsersReposACL(t *testing.T) {
 	infected, err := st.ListAuditByAction(ctx, "scan.infected", 5)
 	if err != nil || len(infected) != 1 || infected[0].Detail != "libs/bad.bin" {
 		t.Fatalf("%+v %v", infected, err)
+	}
+}
+
+func TestPostgresUsersReposACL(t *testing.T) {
+	dsn := os.Getenv("REPOZ_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("REPOZ_TEST_POSTGRES absent")
+	}
+	st, err := Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	name := "ada-" + filepath.Base(t.TempDir())
+	u := &User{Username: name, DisplayName: "Ada", Source: "local", PasswordHash: "x"}
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetUserGroups(ctx, u.ID, []string{"devs"}, "local"); err != nil {
+		t.Fatal(err)
+	}
+	repo := &Repository{Name: "libs-" + name, Type: "raw", CreatedBy: name, AntivirusEnabled: true}
+	if err := st.CreateRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertPermission(ctx, &Permission{
+		RepositoryID: repo.ID, PrincipalType: "group", PrincipalName: "devs", Role: "write",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	role, err := st.EffectiveRole(ctx, repo.ID, name, []string{"devs"})
+	if err != nil || role != "write" {
+		t.Fatalf("rôle %q %v", role, err)
+	}
+	art := &Artifact{RepositoryID: repo.ID, Filename: "a.bin", Size: 3, SHA256: "abc", Uploader: name}
+	if err := st.UpsertArtifact(ctx, art); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertPeer(ctx, &PeerStatus{Name: "pair", URL: "https://pair.lan", ArtifactCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	peers, err := st.ListPeers(ctx)
+	if err != nil || len(peers) == 0 {
+		t.Fatalf("pairs: %v %v", peers, err)
+	}
+	if err := st.UpsertReplication(ctx, &ReplicationStatus{
+		PeerName: "pair", Repo: repo.Name, Path: "a.bin", SHA256: "abc", Status: "pulled",
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

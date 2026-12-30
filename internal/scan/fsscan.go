@@ -19,6 +19,8 @@ type FSReport struct {
 	Updated int
 	Removed int
 	Skipped int
+	// Found liste les fichiers nouveaux ou modifiés, sous la forme dépôt/chemin.
+	Found []string
 }
 
 // ScanRepository aligne les métadonnées d'un seul dépôt sur son répertoire.
@@ -64,6 +66,7 @@ func ScanFilesystemProgress(ctx context.Context, st store.Store, files *storage.
 		report.Updated += r.Updated
 		report.Removed += r.Removed
 		report.Skipped += r.Skipped
+		report.Found = append(report.Found, r.Found...)
 	}
 	if progress != nil {
 		progress(done, total, "rescan terminé")
@@ -146,6 +149,8 @@ func scanRepo(ctx context.Context, st store.Store, files *storage.FS, av *Scanne
 			if !res.Clean {
 				report.Skipped++
 				_ = st.AppendAudit(ctx, actor, "scan.infected", repo.Name+"/"+rel+": "+res.Threat)
+				// Le fichier infecté est retiré du dépôt, comme à l'envoi.
+				_ = os.Remove(p)
 				if step != nil {
 					step(repo.Name + "/" + rel)
 				}
@@ -181,6 +186,7 @@ func scanRepo(ctx context.Context, st store.Store, files *storage.FS, av *Scanne
 				return err
 			}
 			report.Added++
+			report.Found = append(report.Found, repo.Name+"/"+rel)
 		} else if existing.Deleted() || existing.SHA256 != sum || existing.Size != size {
 			art.Uploader = existing.Uploader
 			if err := st.UpsertArtifact(ctx, art); err != nil {
@@ -188,6 +194,7 @@ func scanRepo(ctx context.Context, st store.Store, files *storage.FS, av *Scanne
 			}
 			_ = files.RemoveTrash(existing.ID)
 			report.Updated++
+			report.Found = append(report.Found, repo.Name+"/"+rel)
 		}
 		keep[rel] = struct{}{}
 		if step != nil {

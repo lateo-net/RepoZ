@@ -32,8 +32,10 @@ func Compare(eco, a, b string) int {
 		return index.CompareDebian(a, b)
 	case "rpm":
 		return index.CompareRPM(a, b)
-	case "npm", "cargo":
+	case "npm", "cargo", "nuget":
 		return index.CompareVersion(a, b)
+	case "conda":
+		return index.ComparePEP440(a, b)
 	default:
 		return index.CompareVersion(a, b)
 	}

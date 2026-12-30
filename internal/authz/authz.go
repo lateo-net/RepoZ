@@ -48,7 +48,8 @@ func (c *Checker) Role(ctx context.Context, id *auth.Identity, repo *store.Repos
 	if repo == nil {
 		return "", nil
 	}
-	if id != nil && id.IsAdmin {
+	// Un jeton limité à un dépôt ne conserve pas l'administration globale.
+	if id != nil && id.IsAdmin && !(id.ViaToken && id.TokenRepoID != nil) {
 		return RoleAdmin, nil
 	}
 	if id != nil && id.TokenRepoID != nil && *id.TokenRepoID != repo.ID {

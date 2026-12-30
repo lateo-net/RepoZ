@@ -59,7 +59,8 @@ type Client struct {
 	secret string
 }
 
-// NewClient construit un client HTTPS. caFile complète le trust store du système.
+// NewClient construit un client HTTPS.
+// Si caFile est renseigné, seule cette CA est acceptée pour les pairs.
 func NewClient(caFile, secret string) (*Client, error) {
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -74,10 +75,7 @@ func NewClient(caFile, secret string) (*Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("lecture de la CA: %w", err)
 		}
-		pool, err := x509.SystemCertPool()
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
-		}
+		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, fmt.Errorf("aucun certificat dans %s", caFile)
 		}
@@ -93,6 +91,9 @@ func NewClient(caFile, secret string) (*Client, error) {
 				}
 				if len(via) >= 5 {
 					return fmt.Errorf("trop de redirections")
+				}
+				if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+					req.Header.Del(HeaderSecret)
 				}
 				return nil
 			},

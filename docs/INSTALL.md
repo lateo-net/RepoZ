@@ -32,8 +32,18 @@ Adaptez `/etc/repoz/config.json` :
 - `db.dsn` : `file:/var/lib/repoz/meta.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)`
 - `bootstrap.password` : mot de passe du premier administrateur, ou variable `REPOZ_BOOTSTRAP_PASSWORD`
 - `auth.trust_headers` : `true` uniquement derrière le reverse proxy
+- `s3.virtual_host` : suffixe DNS optionnel pour lire `compartiment.<virtual_host>/clé`
 
 Le secret de session est créé dans `/var/lib/repoz/session.key` (mode 0600) s'il n'est pas fourni par `session_secret` ou `REPOZ_SESSION_SECRET`.
+
+## Paquet RPM
+
+```bash
+make rpm
+sudo rpm -U rpmbuild/RPMS/x86_64/repoz-*.rpm
+```
+
+Le paquet installe `/usr/local/bin/repoz`, l'unité systemd, et `/etc/repoz/config.json` s'il n'existe pas encore.
 
 ## Service systemd
 
@@ -43,7 +53,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now repoz
 ```
 
-Au premier démarrage, s'il n'existe aucun compte et qu'aucun mot de passe n'est configuré, RepoZ en génère un et l'écrit dans le journal (`journalctl -u repoz`). Changez-le ensuite.
+Avec `ProtectSystem=strict`, l'unité autorise l'écriture dans `/var/lib/repoz` et `/var/log/repoz`, ainsi que l'accès aux sockets `/run/clamd.scan`, `/run/clamav` et `/var/run/clamav`. Le compte `repoz` doit pouvoir ouvrir le socket de `clamd`. Un import de configuration qui ne peut pas réécrire `/etc/repoz/config.json` écrit `data_dir/config.imported.json`.
+
+Au premier démarrage, s'il n'existe aucun compte et qu'aucun mot de passe n'est configuré, RepoZ en génère un et l'écrit dans `data_dir/bootstrap-password` (mode 0600). Changez-le ensuite dans **Compte**.
 
 ## Reverse proxy et Kerberos
 
@@ -63,11 +75,15 @@ Les groupes AD viennent en général d'un en-tête injecté par le proxy ou par 
 
 `ad_admin_groups` donne le rôle administrateur global. `ad_user_groups` autorise la connexion. Un principal Kerberos `alice@EXEMPLE.LAN` est enregistré sous le nom `alice`.
 
-N'activez `auth.trust_headers` que si RepoZ n'est pas joignable directement depuis le réseau.
+N'activez `auth.trust_headers` que si RepoZ n'est pas joignable directement depuis le réseau. Les en-têtes ne sont acceptés que depuis la boucle locale, ou depuis une adresse listée dans `auth.trusted_proxies`. `ad_user_groups` doit contenir au moins un groupe : une liste vide refuse la connexion SSO.
+
+Si `bootstrap.password` est vide, le mot de passe initial est écrit dans `data_dir/bootstrap-password` (mode 0600), pas dans les journaux. Un compte local le change ensuite dans **Compte**.
 
 ## Plusieurs instances
 
-Donnez à chaque serveur le même `internal.shared_secret` et la liste des autres dans `peers`. Chaque URL de pair doit être en HTTPS ; une URL `http://` est refusée au démarrage. Le certificat du pair doit être signé par la CA du réseau. `internal.ca_file` ajoute cette CA au magasin de confiance utilisé pour joindre les pairs, si elle n'est pas déjà installée sur le système. Le nom `name` doit correspondre aux entrées de `specializations`, et aussi au nom sous lequel les autres instances déclarent ce pair : la notification `POST /internal/notify` identifie l'émetteur par ce nom.
+Donnez à chaque serveur la liste des autres dans `peers`. Chaque URL de pair doit être en HTTPS ; une URL `http://` est refusée au démarrage. Le certificat du pair doit être signé par la CA du réseau. Si `internal.ca_file` est renseigné, seule cette CA est acceptée pour joindre les pairs. `internal.shared_secret` (ou `REPOZ_SHARED_SECRET`) est facultatif : s'il est renseigné, les appels internes exigent `X-RepoZ-Secret` ; sinon, ils exigent HTTPS. Le nom `name` doit correspondre aux entrées de `specializations`, et aussi au nom sous lequel les autres instances déclarent ce pair : la notification `POST /internal/notify` identifie l'émetteur par ce nom.
+
+Pour signer les index Debian, renseignez `signing.gpg_home` et `signing.gpg_key`. Le trousseau doit déjà contenir la clé privée, sans phrase secrète, et `gpg` doit être installé.
 
 `replication.enabled` autorise la copie périodique et le tirage d'un fichier absent au moment du téléchargement. `maintenance.interval` planifie une vérification d'intégrité ; `off` la laisse manuelle. `antivirus.notify_admin` affiche les détections récentes dans l'administration.
 

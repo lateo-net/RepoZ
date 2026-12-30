@@ -19,9 +19,22 @@ type NuGetPackage struct {
 
 // ReadNuGet lit l'identifiant et la version dans le fichier .nuspec de l'archive.
 func ReadNuGet(a store.Artifact, raw []byte) (NuGetPackage, bool) {
+	body, ok := NuGetNuspec(raw)
+	if !ok {
+		return NuGetPackage{}, false
+	}
+	id, ver, ok := parseNuspec(body)
+	if !ok {
+		return NuGetPackage{}, false
+	}
+	return NuGetPackage{ID: id, Version: ver, Artifact: a}, true
+}
+
+// NuGetNuspec retourne le contenu du fichier .nuspec d'un .nupkg.
+func NuGetNuspec(raw []byte) ([]byte, bool) {
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
-		return NuGetPackage{}, false
+		return nil, false
 	}
 	for _, f := range zr.File {
 		if !strings.HasSuffix(strings.ToLower(f.Name), ".nuspec") {
@@ -29,20 +42,16 @@ func ReadNuGet(a store.Artifact, raw []byte) (NuGetPackage, bool) {
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return NuGetPackage{}, false
+			return nil, false
 		}
 		body, err := io.ReadAll(io.LimitReader(rc, 1<<20))
 		_ = rc.Close()
 		if err != nil {
-			return NuGetPackage{}, false
+			return nil, false
 		}
-		id, ver, ok := parseNuspec(body)
-		if !ok {
-			return NuGetPackage{}, false
-		}
-		return NuGetPackage{ID: id, Version: ver, Artifact: a}, true
+		return body, true
 	}
-	return NuGetPackage{}, false
+	return nil, false
 }
 
 func parseNuspec(body []byte) (string, string, bool) {

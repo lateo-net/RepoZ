@@ -177,12 +177,28 @@ func safeJoin(dest, name string) (string, error) {
 	return absFull, nil
 }
 
+// TrivyFinding est une vulnérabilité rattachée à un fichier analysé.
+type TrivyFinding struct {
+	Target   string
+	ID       string
+	Pkg      string
+	Version  string
+	Severity string
+	Title    string
+}
+
 // RunTrivy lance trivy en mode hors-ligne sur un répertoire et retourne un résumé.
 func RunTrivy(ctx context.Context, binary, cacheDir, target string) (status, summary, detail string, err error) {
+	status, summary, detail, _, err = RunTrivyFindings(ctx, binary, cacheDir, target)
+	return status, summary, detail, err
+}
+
+// RunTrivyFindings fait la même analyse et conserve le fichier visé par chaque résultat.
+func RunTrivyFindings(ctx context.Context, binary, cacheDir, target string) (status, summary, detail string, findings []TrivyFinding, err error) {
 	if binary == "" {
 		binary, err = exec.LookPath("trivy")
 		if err != nil {
-			return "", "", "", fmt.Errorf("binaire trivy introuvable")
+			return "", "", "", nil, fmt.Errorf("binaire trivy introuvable")
 		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
@@ -196,14 +212,15 @@ func RunTrivy(ctx context.Context, binary, cacheDir, target string) (status, sum
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", "", "", fmt.Errorf("trivy: %s", msg)
+		return "", "", "", nil, fmt.Errorf("trivy: %s", msg)
 	}
 	return summarizeTrivy(stdout.Bytes())
 }
 
-func summarizeTrivy(raw []byte) (status, summary, detail string, err error) {
+func summarizeTrivy(raw []byte) (status, summary, detail string, findings []TrivyFinding, err error) {
 	var doc struct {
 		Results []struct {
+			Target          string `json:"Target"`
 			Vulnerabilities []struct {
 				VulnerabilityID  string `json:"VulnerabilityID"`
 				PkgName          string `json:"PkgName"`
@@ -214,16 +231,20 @@ func summarizeTrivy(raw []byte) (status, summary, detail string, err error) {
 		} `json:"Results"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return "", "", "", fmt.Errorf("sortie Trivy illisible: %w", err)
+		return "", "", "", nil, fmt.Errorf("sortie Trivy illisible: %w", err)
 	}
 	var lines []string
 	for _, res := range doc.Results {
 		for _, v := range res.Vulnerabilities {
+			findings = append(findings, TrivyFinding{
+				Target: res.Target, ID: v.VulnerabilityID, Pkg: v.PkgName,
+				Version: v.InstalledVersion, Severity: v.Severity, Title: v.Title,
+			})
 			lines = append(lines, fmt.Sprintf("%s %s %s %s — %s", v.Severity, v.VulnerabilityID, v.PkgName, v.InstalledVersion, v.Title))
 		}
 	}
 	if len(lines) == 0 {
-		return "clean", "Trivy : aucune vulnérabilité", "", nil
+		return "clean", "Trivy : aucune vulnérabilité", "", findings, nil
 	}
 	limit := len(lines)
 	if limit > 40 {
@@ -233,5 +254,5 @@ func summarizeTrivy(raw []byte) (status, summary, detail string, err error) {
 	if len(lines) > limit {
 		text += fmt.Sprintf("\n… %d de plus", len(lines)-limit)
 	}
-	return "findings", fmt.Sprintf("Trivy : %d vulnérabilité(s)", len(lines)), text, nil
+	return "findings", fmt.Sprintf("Trivy : %d vulnérabilité(s)", len(lines)), text, findings, nil
 }

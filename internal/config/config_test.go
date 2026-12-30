@@ -38,14 +38,14 @@ func TestRedactedCopyHidesSecrets(t *testing.T) {
 	cfg.S3.SecretKey = "s3-secret"
 	cfg.DB.DSN = "postgres://repoz:db-secret@localhost/repoz"
 	red := cfg.RedactedCopy()
-	raw := red.SessionSecret + red.Bootstrap.Password + red.Internal.SharedSecret + red.S3.SecretKey + red.DB.DSN
-	for _, secret := range []string{"session-secret", "bootstrap-secret", "peer-secret", "s3-secret", "db-secret"} {
+	raw := red.SessionSecret + red.Bootstrap.Password + red.Internal.SharedSecret + red.S3.AccessKey + red.S3.SecretKey + red.DB.DSN
+	for _, secret := range []string{"session-secret", "bootstrap-secret", "peer-secret", "AKIA", "s3-secret", "db-secret"} {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("secret encore présent: %s", secret)
 		}
 	}
 	red.PrepareImport(cfg)
-	if red.SessionSecret != "session-secret" || red.S3.SecretKey != "s3-secret" || !strings.Contains(red.DB.DSN, "db-secret") {
+	if red.SessionSecret != "session-secret" || red.S3.SecretKey != "s3-secret" || red.S3.AccessKey != "AKIA" || !strings.Contains(red.DB.DSN, "db-secret") {
 		t.Fatalf("secrets non restaurés: %+v", red)
 	}
 }
@@ -67,6 +67,18 @@ func TestMaintenanceInterval(t *testing.T) {
 	cfg.Maintenance.Interval = "bientôt"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("un intervalle de maintenance invalide doit être refusé")
+	}
+}
+
+func TestTypeForPath(t *testing.T) {
+	if TypeForPath("pip", "demo.whl") != "pip" {
+		t.Fatal("un dépôt typé garde son type")
+	}
+	if TypeForPath("raw", "pkg/demo.deb") != "deb" || TypeForPath("raw", "tool.rpm") != "rpm" {
+		t.Fatal("un dépôt RAW suit l'extension")
+	}
+	if TypeForPath("raw", "notes.txt") != "raw" {
+		t.Fatal("une extension inconnue reste RAW")
 	}
 }
 

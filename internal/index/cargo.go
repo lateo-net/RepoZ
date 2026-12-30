@@ -36,6 +36,22 @@ func CargoIndexPath(name string) string {
 	}
 }
 
+// CargoFile lit le nom et la version d'un chemin de crate.
+func CargoFile(rel string) (string, string, bool) {
+	base := rel
+	if i := strings.LastIndex(rel, "/"); i >= 0 {
+		base = rel[i+1:]
+	}
+	if !strings.HasSuffix(strings.ToLower(base), ".crate") {
+		return "", "", false
+	}
+	name, ver, ok := splitCargoFile(base)
+	if !ok {
+		return "", "", false
+	}
+	return strings.ToLower(name), ver, true
+}
+
 // CargoCrates liste les fichiers .crate dont le nom suit nom-version.crate.
 func CargoCrates(arts []store.Artifact) []CargoCrate {
 	var out []CargoCrate
@@ -151,6 +167,15 @@ func parseCargoTOML(src string) ([]map[string]any, map[string][]string) {
 				depTable = strings.TrimPrefix(section, "build-dependencies.")
 				tableKind = "build"
 				section = "build-dependencies"
+			case strings.Contains(section, ".dependencies."):
+				_, name, _ := strings.Cut(section, ".dependencies.")
+				depTable = name
+				tableKind = "normal"
+				section = "dependencies"
+			case strings.HasSuffix(section, ".dependencies"):
+				// [target.'cfg(...)'.dependencies] et [target.x86_64-unknown-linux-gnu.dependencies]
+				section = "dependencies"
+				tableKind = "normal"
 			}
 			continue
 		}
@@ -193,6 +218,11 @@ func cargoDepFromValue(name, val string) map[string]any {
 			}
 		}
 		req, _ := inner["version"].(string)
+		if req == "" {
+			if ws, _ := inner["workspace"].(bool); ws {
+				req = "*"
+			}
+		}
 		return cargoDep(name, req, inner)
 	}
 	return cargoDep(name, unquoteTOML(val), nil)
