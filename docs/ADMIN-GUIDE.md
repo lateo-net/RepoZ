@@ -1,5 +1,7 @@
 # Guide administrateur RepoZ
 
+![Logo RepoZ](logo.png)
+
 Ce document décrit les opérations d’administration de RepoZ.
 
 La version actuelle permet de créer des dépôts, des comptes locaux et des ACL, d’activer ou non l’antivirus et la lecture publique, de lancer les routines de maintenance en arrière-plan, de relancer l’antivirus et les analyses de vulnérabilités, d’exporter ou d’importer la configuration et les métadonnées, d’importer des listes de vulnérabilités, de déposer un cache Trivy, et de consulter le journal d’audit.

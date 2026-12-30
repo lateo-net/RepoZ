@@ -344,6 +344,52 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+func TestLogoInUI(t *testing.T) {
+	ts, _ := testServer(t)
+	res, err := http.Get(ts.URL + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("login %d", res.StatusCode)
+	}
+	page := string(body)
+	for _, want := range []string{`/static/logo.png`, `/static/favicon.png`, `alt="RepoZ"`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("login page missing %s", want)
+		}
+	}
+
+	admin := newClient(t)
+	login(t, ts, admin, "admin", "password123")
+	res, err = admin.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `/static/logo-mark.png`) {
+		t.Fatalf("dashboard logo %d", res.StatusCode)
+	}
+
+	for _, path := range []string{"/static/logo.png", "/static/logo-mark.png", "/static/favicon.png", "/favicon.ico"} {
+		res, err = http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s status %d", path, res.StatusCode)
+		}
+		ct := res.Header.Get("Content-Type")
+		if !strings.HasPrefix(ct, "image/") {
+			t.Fatalf("%s content-type %s", path, ct)
+		}
+	}
+}
+
 func TestPipSimpleIndex(t *testing.T) {
 	ts, _ := testServer(t)
 	admin := newClient(t)

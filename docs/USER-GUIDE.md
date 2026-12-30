@@ -1,5 +1,7 @@
 # Guide utilisateur RepoZ
 
+![Logo RepoZ](logo.png)
+
 RepoZ conserve des binaires déposés par les utilisateurs. Il ne sert pas de proxy vers Internet.
 
 ## Connexion

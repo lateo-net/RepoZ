@@ -1,7 +1,7 @@
 {{define "login"}}
 {{template "header" .}}
 <div class="login-box">
-  <h1>Repo<span style="color:#c46b16">Z</span></h1>
+  <h1><img class="logo" src="/static/logo.png" alt="RepoZ" width="148" height="164"></h1>
   <p class="lede">Magasin de binaires pour réseaux isolés.</p>
   <form method="post" action="/login">
     <input type="hidden" name="csrf" value="{{.CSRF}}">

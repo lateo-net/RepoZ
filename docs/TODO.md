@@ -1,5 +1,7 @@
 # TODO RepoZ
 
+![Logo RepoZ](logo.png)
+
 ## Améliorations de la découverte
 
 - Découverte mDNS / Avahi optionnelle sur le LAN, pour compléter la liste statique `peers`. Chaque instance doit déjà être installée, démarrée et joignable. Les rôles (`specializations`), le secret partagé et la CA restent configurés à la main.

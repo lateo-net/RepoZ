@@ -1,5 +1,7 @@
 # RepoZ
 
+![Logo RepoZ](logo.png)
+
 Magasin de binaires autogéré pour réseaux air-gap.  
 Alternative légère à Nexus Repository / JFrog Artifactory, orientée stockage local et fédération simple.
 

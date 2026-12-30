@@ -1,5 +1,7 @@
 # Architecture de RepoZ
 
+![Logo RepoZ](logo.png)
+
 **RepoZ** est un magasin de binaires autogéré, conçu pour les réseaux air-gap.  
 Il sert de complément aux clones de dépôts Internet gérés par les administrateurs : les utilisateurs et les admins peuvent y déposer eux-mêmes des paquets, bibliothèques et artefacts binaires.
 

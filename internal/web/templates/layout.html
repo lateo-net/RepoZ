@@ -5,13 +5,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}} · RepoZ</title>
+  <link rel="icon" href="/static/favicon.png" type="image/png">
   <link rel="stylesheet" href="/static/style.css">
   {{if .Refresh}}<meta http-equiv="refresh" content="2">{{end}}
 </head>
 <body>
 {{if .User}}
 <header class="topbar">
-  <a class="brand" href="/">Repo<span>Z</span></a>
+  <a class="brand" href="/"><img src="/static/logo-mark.png" alt="" width="32" height="32">Repo<span>Z</span></a>
   <nav class="nav">
     <a href="/">Tableau de bord</a>
     <a href="/repos">Dépôts</a>

@@ -1,5 +1,7 @@
 # Installation de RepoZ
 
+![Logo RepoZ](logo.png)
+
 RepoZ s'installe comme un binaire unique derrière un reverse proxy (nginx ou httpd) sur RHEL 10, AlmaLinux ou Rocky. Le proxy gère TLS et Kerberos ; RepoZ ne parle qu'HTTP en local, sauf si `tls` est renseigné dans la configuration.
 
 ## Prérequis
